@@ -28,6 +28,9 @@ chmod 700 "$APPDATA/secrets"
 [ -d "$APPDATA/secrets/plex_token" ] && rmdir "$APPDATA/secrets/plex_token" 2>/dev/null || true
 if [ ! -s "$APPDATA/secrets/plex_token" ]; then
   read -rsp "Plex token for your server (typing is hidden): " TOKEN; echo
+  # Forgive what people paste: spaces around it, or the "X-Plex-Token=" part of the address.
+  TOKEN="${TOKEN//[[:space:]]/}"; TOKEN="${TOKEN#*X-Plex-Token=}"; TOKEN="${TOKEN%%&*}"
+  # Only letters, digits, - and _ (what Plex tokens are made of) ever get written to the file.
   [[ "$TOKEN" =~ ^[A-Za-z0-9_-]{8,128}$ ]] || { echo "That doesn't look like a Plex token."; exit 1; }
   umask 077
   printf '%s' "$TOKEN" > "$APPDATA/secrets/plex_token"

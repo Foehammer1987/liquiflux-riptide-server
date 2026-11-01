@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommunityApplications>
+  <Profile>X-Ray for the Liquiflux Plex client: see who's on screen at any moment of a movie. Two containers: liquiflux-xray-scanner finds new movies in Plex and matches faces against each film's own cast list on your NVIDIA GPU; liquiflux-xray-api shares the results with Liquiflux at home and through Cloudflare Tunnel, behind Plex sign-in (anyone your Plex server is shared with). Questions and bug reports: GitHub Issues.</Profile>
+  <Icon>https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/icon.png</Icon>
+  <WebPage>https://github.com/Foehammer1987/liquiflux-xray-server</WebPage>
+</CommunityApplications>

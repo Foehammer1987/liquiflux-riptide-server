@@ -7,7 +7,7 @@ name: images
 on:
   push:
     branches: [main]
-    paths-ignore: ["**.md", "unraid/**", "LICENSE"]
+    paths-ignore: ["**.md", "unraid/**", "images/**", "ca_profile.xml", "LICENSE"]
   pull_request:
   workflow_dispatch:
 

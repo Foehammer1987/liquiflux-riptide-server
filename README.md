@@ -71,21 +71,23 @@ Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<com
    variable. Do this **before** installing the containers: otherwise Docker creates the token
    path as an empty folder, owned by root.
 
-2. **Add the templates.** Either:
-   - Docker tab > (Advanced view) Template repositories: add
-     `https://github.com/Foehammer1987/liquiflux-xray-server` and Save, then Add Container
-     and pick `liquiflux-xray-api` / `liquiflux-xray-scanner` from the template list; or
-   - copy the two files from [unraid/](unraid) to `/boot/config/plugins/dockerMan/templates-user/`
-     (named `my-liquiflux-xray-api.xml` and `my-liquiflux-xray-scanner.xml`):
+2. **Add the templates.** Recommended: Docker tab > (Advanced view) Template repositories:
+   add `https://github.com/Foehammer1987/liquiflux-xray-server` and Save, then Add Container
+   and pick `liquiflux-xray-api` / `liquiflux-xray-scanner` from the template list. Updates to
+   the templates (new fields) then arrive by themselves, and never touch your settings.
 
-     ```bash
-     cd /boot/config/plugins/dockerMan/templates-user
-     for t in api scanner; do
-       curl -fsSLo my-liquiflux-xray-$t.xml https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-$t.xml
-     done
-     ```
+   By hand instead: download them to the user templates folder **without** a `my-` prefix.
+   Unraid saves your settings in a separate `my-<name>.xml` when you Apply, so downloading
+   again later can't wipe them. Never download over a `my-` file: that resets every field.
 
-     then Docker tab > Add Container > Template: pick each one.
+   ```bash
+   cd /boot/config/plugins/dockerMan/templates-user
+   for t in api scanner; do
+     curl -fsSLo liquiflux-xray-$t.xml https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-$t.xml
+   done
+   ```
+
+   then Docker tab > Add Container > Template: pick each one.
 
 3. **liquiflux-xray-scanner:** set *Plex URL* (e.g. `http://192.168.1.10:32400`), *Movies*
    (your movies share; *Movies 2* and *Movies 3* for more folders) and *Path map* (`<the path Plex uses>=/media/movies`; check a movie in

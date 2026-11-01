@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Foehammer1987/liquiflux-xray-server/issues</Support>
   <Project>https://github.com/Foehammer1987/liquiflux-xray-server</Project>
-  <Overview>Liquiflux X-Ray scanner: finds movies Plex adds, works out which cast members are on screen when (face matching against each film's own Plex cast list) on your NVIDIA GPU, and writes timelines for liquiflux-xray-api. Also imports .xrpack packs. Has no ports. Needs the Nvidia Driver plugin (falls back to the CPU, slowly, without it). Holds your Plex token as a read-only secret file made by unraid-setup.sh, never as a variable. First pull is about 3 GB.</Overview>
+  <Overview>Liquiflux X-Ray scanner: finds movies Plex adds, works out which cast members are on screen when (face matching against each film's own Plex cast list) on your NVIDIA GPU, and writes timelines for liquiflux-xray-api. Also imports .xrpack packs. Has no ports: it is kept apart from the internet-facing API on purpose, so a bug there can never reach your Plex token. Needs the Nvidia Driver plugin (falls back to the CPU, slowly, without it). Holds your Plex token as a read-only secret file made by unraid-setup.sh, never as a variable. First pull is about 3 GB.</Overview>
   <Category>MediaServer:Video Tools:</Category>
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-scanner.xml</TemplateURL>

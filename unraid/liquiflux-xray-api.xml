@@ -9,7 +9,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Foehammer1987/liquiflux-xray-server/issues</Support>
   <Project>https://github.com/Foehammer1987/liquiflux-xray-server</Project>
-  <Overview>Liquiflux X-Ray API: shares X-Ray timelines ("who's on screen") with the Liquiflux Plex client. Sign-in is with Plex: anyone your Plex server is shared with gets in, checked live with plex.tv at every sign-in. Two ports: LAN 8089 (also the owner's status page and pack upload) and public 8090 (sign-in and timelines only; point Cloudflare Tunnel here, never at 8089). Holds no Plex token and reads timelines read-only. Install liquiflux-xray-scanner too, and run unraid-setup.sh first (see the README).</Overview>
+  <Overview>Liquiflux X-Ray API: shares X-Ray timelines ("who's on screen") with the Liquiflux Plex client. Sign-in is with Plex: anyone your Plex server is shared with gets in, checked live with plex.tv at every sign-in. Two ports: LAN 8089 (also the owner's status page and pack upload) and public 8090 (sign-in and timelines only; point Cloudflare Tunnel here, never at 8089). Why a separate container: this is the only internet-facing part, so it holds no Plex token, no GPU and reads timelines read-only; your Plex token stays in the scanner, which has no ports. Install liquiflux-xray-scanner too, and run unraid-setup.sh first (see the README).</Overview>
   <Category>MediaServer:Video Tools: Security:</Category>
   <WebUI>http://[IP]:[PORT:8089]/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-api.xml</TemplateURL>

@@ -25,6 +25,12 @@ host.
 - **Who gets in:** you, and everyone your Plex server is shared with right now, checked live
   with plex.tv at every sign-in. Nothing to maintain. (You can narrow it with
   `XRAY_ALLOWED_USERS` or `XRAY_OWNER_ONLY=1`, but the default needs neither.)
+- **Why two containers?** On purpose, for security. The API is the only part the internet
+  can reach, and it holds nothing worth stealing: no Plex token, no GPU, timelines
+  read-only, a tiny image with no shell. The scanner holds your Plex owner token (full
+  control of your Plex account) and a large Python/CUDA stack, but has no ports at all. If
+  they were one container, a bug in the web-facing code would be one step from your Plex
+  token; split, someone who breaks in through the tunnel gets read-only cast timelines.
 - **Two ports.** 8090 is the public port: sign-in and timelines only. 8089 is the LAN port:
   it also has the owner's status page and pack upload, only answers private addresses, and
   refuses anything that came through Cloudflare. Point the tunnel at **8090**.

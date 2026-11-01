@@ -120,10 +120,20 @@ def model_hashes() -> dict:
 
 class Service:
     def __init__(self):
-        self.plex_url = os.environ.get("PLEX_URL", "").strip()
+        self.plex_url = os.environ.get("PLEX_URL", "").strip().rstrip("/")
+        if self.plex_url and "://" not in self.plex_url:
+            self.plex_url = "http://" + self.plex_url  # "192.168.1.10:32400" is what people type
         token = secret("plex_token", "PLEX_TOKEN_FILE")
-        if not self.plex_url.startswith(("http://", "https://")) or not token:
-            log("needs PLEX_URL and the plex_token secret (see README)")
+        problem = ""
+        if not self.plex_url.startswith(("http://", "https://")):
+            problem = "PLEX_URL isn't set (your Plex server, e.g. http://192.168.1.10:32400)"
+        elif not token:
+            tp = Path(os.environ.get("PLEX_TOKEN_FILE", "/run/secrets/plex_token"))
+            problem = (f"{tp} is a folder, not the token file: Docker made it because the file didn't exist. Run unraid-setup.sh, then restart this container"
+                       if tp.is_dir() else f"no Plex token in {tp}: run unraid-setup.sh (it stores the token there), then restart this container")
+        if problem:
+            log("can't start:", problem)
+            sleep(300)  # don't restart-loop so fast that the log can't be read
             sys.exit(2)
         self.plex = Plex(self.plex_url, token)
         self.token = token
@@ -136,7 +146,7 @@ class Service:
         self.sections = [s.strip() for s in os.environ.get("XRAY_SECTIONS", "auto").split(",") if s.strip()]
         self.maps = [m.strip() for m in os.environ.get("XRAY_MAP", "").split(";") if "=" in m]
         self.require_gpu = os.environ.get("XRAY_REQUIRE_GPU", "0") in ("1", "true", "yes")
-        self.status = {"state": "starting", "version": "0.9.41"}
+        self.status = {"state": "starting", "version": "0.9.42"}
         self.state = self._load_state()
         self.server_id = ""
         self.models = {}
@@ -241,7 +251,23 @@ class Service:
                     pass
         return todo[: self.batch] + [k for k in retry if k in lib][:200]
 
-    def scan(self, keys: list[str]) -> None:
+    def scan(self, keys: list[str], lib: dict[str, dict]) -> None:
+        """Scan in small chunks and import any waiting pack between them, so a pack uploaded
+        while a batch runs (always the case on a first start with no timelines) is imported
+        within a few minutes instead of after the whole batch, and its films aren't rescanned."""
+        had = {k: (TIMELINES / f"{k}.json").exists() for k in keys}
+        step = max(2, self.workers * 2)
+        i = 0
+        while i < len(keys) and not stopping:
+            if any(IMPORT.glob("*.xrpack")):
+                self.imports(lib)
+                keys = keys[:i] + [k for k in keys[i:] if had[k] or not (TIMELINES / f"{k}.json").exists()]
+            chunk, left = keys[i : i + step], len(keys) - i
+            i += step
+            if chunk:
+                self._scan(chunk, left)
+
+    def _scan(self, keys: list[str], queue: int) -> None:
         if not keys:
             return
         cmd = [sys.executable, "-I", str(APP / "xray_scan.py"), "--plex", self.plex_url, "--out", str(TIMELINES), "--cache", str(CACHE), "--models", str(MODELS), "--overrides", str(OVERRIDES), "--workers", str(self.workers), "--readers", str(self.readers)]
@@ -255,9 +281,9 @@ class Service:
                 env[k] = os.environ[k]
         if self.tmdb:
             env["TMDB_API_KEY"] = self.tmdb
-        self.status.update(state="scanning", queue=len(keys))
+        self.status.update(state="scanning", queue=queue)
         self.save()
-        log(f"scanning {len(keys)} title(s)")
+        log(f"scanning {len(keys)} title(s), {queue} left in this round")
         before = {k: (TIMELINES / f"{k}.json").exists() for k in keys}
         p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, preexec_fn=lambda: os.nice(10))
         assert p.stdout
@@ -285,7 +311,7 @@ class Service:
                 self.imports(lib)
                 keys = self.due(lib)
                 self.status["lastRun"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
-                self.scan(keys)
+                self.scan(keys, lib)
                 waiting = len([k for k in lib if not (TIMELINES / f"{k}.json").exists()])
                 self.status.update(state="idle", queue=waiting, movies=len(lib), message="")
             except Exception as e:  # noqa: BLE001 - keep the service alive; say what happened

@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the X-Ray server's version (it ships with the Liquiflux app of the same number).
-const Version = "0.9.41"
+const Version = "0.9.42"
 
 // Config comes only from the environment, so nothing secret is ever baked into the image.
 type Config struct {
@@ -71,6 +71,9 @@ func loadConfig(get func(string) string) (Config, error) {
 		if u = strings.ToLower(strings.TrimSpace(u)); u != "" {
 			c.AllowedUsers[u] = true
 		}
+	}
+	if c.PlexURL != "" && !strings.Contains(c.PlexURL, "://") {
+		c.PlexURL = "http://" + c.PlexURL // "192.168.1.10:32400" is what people type
 	}
 	if c.PlexURL != "" && !strings.HasPrefix(c.PlexURL, "http://") && !strings.HasPrefix(c.PlexURL, "https://") {
 		return c, errors.New("PLEX_URL must start with http:// or https://")

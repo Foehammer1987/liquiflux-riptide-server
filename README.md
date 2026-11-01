@@ -71,25 +71,23 @@ Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<com
    variable. Do this **before** installing the containers: otherwise Docker creates the token
    path as an empty folder, owned by root.
 
-2. **Add the templates.** Recommended: Docker tab > (Advanced view) Template repositories:
-   add `https://github.com/Foehammer1987/liquiflux-xray-server` and Save, then Add Container
-   and pick `liquiflux-xray-api` / `liquiflux-xray-scanner` from the template list. Updates to
-   the templates (new fields) then arrive by themselves, and never touch your settings.
-
-   By hand instead: download them to the user templates folder **without** a `my-` prefix.
-   Unraid saves your settings in a separate `my-<name>.xml` when you Apply, so downloading
-   again later can't wipe them. Never download over a `my-` file: that resets every field.
+2. **Add the templates.** Download them to Unraid's template folder (not `templates-user`,
+   where Unraid keeps your saved settings: a copy there makes *Edit* open blank fields):
 
    ```bash
-   cd /boot/config/plugins/dockerMan/templates-user
+   mkdir -p /boot/config/plugins/dockerMan/templates/liquiflux-xray
+   cd /boot/config/plugins/dockerMan/templates/liquiflux-xray
    for t in api scanner; do
      curl -fsSLo liquiflux-xray-$t.xml https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-$t.xml
    done
    ```
 
-   then Docker tab > Add Container > Template: pick each one.
+   Then Docker tab > Add Container > Template: pick each one (under the default templates).
+   When you Apply, Unraid saves your values in `templates-user/my-<name>.xml`, and *Edit*
+   opens those. Downloading the templates again later only adds new fields; it never
+   touches your settings.
 
-3. **liquiflux-xray-scanner:** set *Plex URL* (e.g. `http://192.168.1.10:32400`), *Movies*
+3. **liquiflux-xray-scanner:** set *Plex URL* (e.g. `192.168.1.10:32400`; `http://` is optional), *Movies*
    (your movies share; *Movies 2* and *Movies 3* for more folders) and *Path map* (`<the path Plex uses>=/media/movies`; check a movie in
    Plex: Get Info > View XML > `Part file="..."`). Apply. The first pull is about 3 GB.
    Its log should say `GPU: CUDA (<your GPU>)`. If it says `CPU`, see Troubleshooting.
@@ -114,6 +112,11 @@ templates, do the same once in the terminal, then pick the network in each templ
 docker network create liquiflux-xray-api
 docker network create liquiflux-xray-scanner
 ```
+
+**Updating or reinstalling.** Unraid only pulls an image it doesn't have yet, so removing
+and re-adding a container keeps the old image. To get a new release: Docker tab > click the
+container's icon > *Force update* (or `docker pull ghcr.io/foehammer1987/liquiflux-xray-scanner:latest`
+and the same for `-api`). The scanner's first log lines name its version.
 
 ## Install with Docker Compose
 

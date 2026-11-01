@@ -118,8 +118,12 @@ def model_hashes() -> dict:
     return out
 
 
+VERSION = "0.9.42"
+
+
 class Service:
     def __init__(self):
+        log("Liquiflux X-Ray scanner", VERSION)
         self.plex_url = os.environ.get("PLEX_URL", "").strip().rstrip("/")
         if self.plex_url and "://" not in self.plex_url:
             self.plex_url = "http://" + self.plex_url  # "192.168.1.10:32400" is what people type
@@ -146,7 +150,7 @@ class Service:
         self.sections = [s.strip() for s in os.environ.get("XRAY_SECTIONS", "auto").split(",") if s.strip()]
         self.maps = [m.strip() for m in os.environ.get("XRAY_MAP", "").split(";") if "=" in m]
         self.require_gpu = os.environ.get("XRAY_REQUIRE_GPU", "0") in ("1", "true", "yes")
-        self.status = {"state": "starting", "version": "0.9.42"}
+        self.status = {"state": "starting", "version": VERSION}
         self.state = self._load_state()
         self.server_id = ""
         self.models = {}

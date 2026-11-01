@@ -22,7 +22,7 @@
   <DonateText/>
   <DonateLink/>
   <Requires>Nvidia Driver plugin. Run unraid-setup.sh from the repository once before installing: it creates the folders and the Plex token file (without it Docker makes the token path a folder). No NVIDIA GPU: remove --runtime=nvidia from Extra Parameters.</Requires>
-  <Config Name="Plex URL" Target="PLEX_URL" Default="" Mode="" Description="Your Plex server on the LAN, e.g. http://192.168.1.10:32400" Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Plex URL" Target="PLEX_URL" Default="" Mode="" Description="Your Plex server on the LAN, INCLUDING http://, e.g. http://192.168.1.10:32400 (without http:// the container stops at start)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
   <Config Name="Plex token file" Target="/run/secrets/plex_token" Default="/mnt/user/appdata/liquiflux-xray/secrets/plex_token" Mode="ro" Description="The file unraid-setup.sh writes. Must exist before the container starts." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/liquiflux-xray/secrets/plex_token</Config>
   <Config Name="Movies" Target="/media/movies" Default="/mnt/user/movies" Mode="ro" Description="Your movies share, read-only. Must match the right-hand side of Path map." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/movies</Config>
   <Config Name="Path map" Target="XRAY_MAP" Default="/movies=/media/movies" Mode="" Description="[path Plex uses]=/media/movies, several joined with ;. Check a movie in Plex: Get Info, View XML, Part file=. Empty = read films through Plex (slower)." Type="Variable" Display="always" Required="false" Mask="false">/movies=/media/movies</Config>

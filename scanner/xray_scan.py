@@ -1097,10 +1097,13 @@ def main(argv=None):
         if not a.map:
             return None
         path = plex.item(key)["Media"][0]["Part"][0]["file"]
-        for rule in a.map:
-            src, dst = rule.split("=", 1)
-            if path.startswith(src):
-                return dst + path[len(src) :].replace("/", "\\" if "\\" in dst else "/")
+        # Longest Plex path first, and only on a folder boundary, so /movies doesn't catch
+        # /movies4k/... when both are mapped.
+        rules = sorted((r.split("=", 1) for r in a.map), key=lambda r: len(r[0].rstrip("/\\")), reverse=True)
+        for src, dst in rules:
+            src = src.rstrip("/\\")
+            if src and path.startswith(src) and (len(path) == len(src) or path[len(src)] in "/\\"):
+                return dst.rstrip("/\\") + path[len(src) :].replace("/", "\\" if "\\" in dst else "/")
         return None
 
     overrides: dict[str, str] = {}

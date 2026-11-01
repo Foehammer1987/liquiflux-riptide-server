@@ -136,7 +136,7 @@ class Service:
         self.sections = [s.strip() for s in os.environ.get("XRAY_SECTIONS", "auto").split(",") if s.strip()]
         self.maps = [m.strip() for m in os.environ.get("XRAY_MAP", "").split(";") if "=" in m]
         self.require_gpu = os.environ.get("XRAY_REQUIRE_GPU", "0") in ("1", "true", "yes")
-        self.status = {"state": "starting", "version": "0.9.40"}
+        self.status = {"state": "starting", "version": "0.9.41"}
         self.state = self._load_state()
         self.server_id = ""
         self.models = {}

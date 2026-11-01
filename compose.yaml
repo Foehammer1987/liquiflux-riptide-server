@@ -79,6 +79,9 @@ services:
       # Your movies, read-only, so films are read from disk instead of through Plex.
       # Container path must match XRAY_MAP's right-hand side.
       - ${MOVIES_PATH:-/mnt/user/movies}:/media/movies:ro
+      # More movies folders: one line each, then add each to XRAY_MAP in .env, e.g.
+      #   XRAY_MAP=/movies=/media/movies;/movies4k=/media/movies2
+      # - /mnt/user/movies4k:/media/movies2:ro
     networks: [xray-scanner]
 
 secrets:

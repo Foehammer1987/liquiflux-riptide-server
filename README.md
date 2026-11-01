@@ -88,7 +88,7 @@ Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<com
      then Docker tab > Add Container > Template: pick each one.
 
 3. **liquiflux-xray-scanner:** set *Plex URL* (e.g. `http://192.168.1.10:32400`), *Movies*
-   (your movies share) and *Path map* (`<the path Plex uses>=/media/movies`; check a movie in
+   (your movies share; *Movies 2* and *Movies 3* for more folders) and *Path map* (`<the path Plex uses>=/media/movies`; check a movie in
    Plex: Get Info > View XML > `Part file="..."`). Apply. The first pull is about 3 GB.
    Its log should say `GPU: CUDA (<your GPU>)`. If it says `CPU`, see Troubleshooting.
    No NVIDIA GPU: remove `--runtime=nvidia` from Extra Parameters.
@@ -168,7 +168,7 @@ Template fields and `.env` (Compose) use the same names.
 |---|---|---|
 | `PLEX_URL` | (required) | Your Plex server on the LAN, e.g. `http://192.168.1.10:32400` |
 | `XRAY_APPDATA` | (Compose, required) | Folder for timelines, cache, status, packs and the token secret |
-| `MOVIES_PATH`, `XRAY_MAP` | `/mnt/user/movies`, `/movies=/media/movies` | Read films from disk. `XRAY_MAP` is `<Plex's path>=/media/movies`; several joined with `;`. Empty map = read through Plex (slower, shows as a Plex stream) |
+| `MOVIES_PATH`, `XRAY_MAP` | `/mnt/user/movies`, `/movies=/media/movies` | Read films from disk. `XRAY_MAP` is `<Plex's path>=<container path>`, one per movies folder, joined with `;` (e.g. `/movies=/media/movies;/movies4k=/media/movies2`). Films outside every mapped folder are read through Plex (slower, shows as a Plex stream) |
 | `XRAY_ALLOWED_USERS` | everyone with access | Leave empty. Or a comma list of Plex usernames or account ids |
 | `XRAY_OWNER_ONLY` | `0` | `1` = only the Plex server's owner |
 | `XRAY_SESSION_HOURS` | `2` | How long a sign-in lasts (1-168). Removing someone's Plex access cuts them off within this time |

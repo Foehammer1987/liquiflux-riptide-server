@@ -1,0 +1,7 @@
+.env
+secrets/
+plex_token
+plex-token.txt
+models/
+cache/
+__pycache__/

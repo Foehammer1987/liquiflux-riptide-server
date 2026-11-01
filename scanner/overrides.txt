@@ -1,0 +1,4 @@
+# Titles the animation check gets wrong: "<Plex ratingKey> animated" or "<ratingKey> live".
+# Anything after # is a comment. Use "animated" for mostly motion-capture films too: they
+# then get the cast list only, with no on-screen times. Example:
+# 12345 live       # a live-action film the check thought was animated

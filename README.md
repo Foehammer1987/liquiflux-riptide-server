@@ -1,0 +1,235 @@
+# Liquiflux X-Ray server
+
+Shares X-Ray timelines ("who's on screen right now") with the
+Liquiflux Plex client, at home and through your Cloudflare Tunnel, to anyone who signs in
+with a Plex account that can use your Plex server. It also scans movies Plex adds, on your
+NVIDIA GPU, and imports packs made with X-Ray Desktop. Built for Unraid; runs on any Docker
+host.
+
+```
+ Liquiflux (TV, phone, PC)                         Unraid / Docker host
+ ─────────────────────────   https   ┌───────────────────────────────────────────┐
+  away from home ──► Cloudflare ──► cloudflared ──► :8090  xray-api (public port)  │
+  at home ─────────────────────── http ──────────► :8089  xray-api (LAN port)     │
+                                                     │ reads timelines (read-only)│
+                                                     ▼                            │
+                                    appdata/liquiflux-xray/timelines              │
+                                                     ▲ writes                     │
+                                     xray-scanner (no ports, GPU, Plex token) ────┘
+```
+
+- **Sign-in is Plex.** Liquiflux already holds your Plex sign-in, so it just works: it swaps
+  it for an X-Ray session (2 hours, renewed by itself) and never sends it anywhere else. The
+  web page at the server's address has a "Sign in with Plex" button (the same flow Seerr
+  uses), mainly so the owner can see the scanner's status and upload packs.
+- **Who gets in:** you, and everyone your Plex server is shared with right now, checked live
+  with plex.tv at every sign-in. Nothing to maintain. (You can narrow it with
+  `XRAY_ALLOWED_USERS` or `XRAY_OWNER_ONLY=1`, but the default needs neither.)
+- **Two ports.** 8090 is the public port: sign-in and timelines only. 8089 is the LAN port:
+  it also has the owner's status page and pack upload, only answers private addresses, and
+  refuses anything that came through Cloudflare. Point the tunnel at **8090**.
+
+What the two containers can and can't do is in [SECURITY.md](SECURITY.md).
+
+## Images
+
+Built from this repository by GitHub Actions ([images.yml](.github/workflows/images.yml)):
+
+- `ghcr.io/foehammer1987/liquiflux-xray-api` (static Go binary on distroless, ~10 MB)
+- `ghcr.io/foehammer1987/liquiflux-xray-scanner` (Python + CUDA 12 + face models, ~3 GB)
+
+Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<commit>`.
+
+## Needs
+
+- Unraid 6.12 or 7.x (or any Linux Docker host).
+- For GPU scanning: the **Nvidia Driver** plugin (driver 525 or newer). GTX 10-series
+  (Pascal) and newer work. Without a GPU the scanner still runs, slowly, on the CPU.
+- Optional: Cloudflare Tunnel already running (for example the official
+  `cloudflare/cloudflared` container). Without it, X-Ray works at home only.
+
+## Install on Unraid (templates)
+
+1. **Make the folders and store your Plex token.** In the Unraid terminal:
+
+   ```bash
+   curl -fsSLo /tmp/xray-setup.sh https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid-setup.sh
+   less /tmp/xray-setup.sh                      # read it first
+   bash /tmp/xray-setup.sh /mnt/user/appdata/liquiflux-xray
+   ```
+
+   It asks for the Plex token (typing is hidden). Find it in Plex Web: any movie > Get Info >
+   View XML, `X-Plex-Token=` in the address. It's stored in
+   `appdata/liquiflux-xray/secrets/plex_token`, readable only by the scanner's user, in a
+   folder only root can open. It never goes into an image, a template or an environment
+   variable. Do this **before** installing the containers: otherwise Docker creates the token
+   path as an empty folder, owned by root.
+
+2. **Add the templates.** Either:
+   - Docker tab > (Advanced view) Template repositories: add
+     `https://github.com/Foehammer1987/liquiflux-xray-server` and Save, then Add Container
+     and pick `liquiflux-xray-api` / `liquiflux-xray-scanner` from the template list; or
+   - copy the two files from [unraid/](unraid) to `/boot/config/plugins/dockerMan/templates-user/`
+     (named `my-liquiflux-xray-api.xml` and `my-liquiflux-xray-scanner.xml`):
+
+     ```bash
+     cd /boot/config/plugins/dockerMan/templates-user
+     for t in api scanner; do
+       curl -fsSLo my-liquiflux-xray-$t.xml https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-$t.xml
+     done
+     ```
+
+     then Docker tab > Add Container > Template: pick each one.
+
+3. **liquiflux-xray-scanner:** set *Plex URL* (e.g. `http://192.168.1.10:32400`), *Movies*
+   (your movies share) and *Path map* (`<the path Plex uses>=/media/movies`; check a movie in
+   Plex: Get Info > View XML > `Part file="..."`). Apply. The first pull is about 3 GB.
+   Its log should say `GPU: CUDA (<your GPU>)`. If it says `CPU`, see Troubleshooting.
+   No NVIDIA GPU: remove `--runtime=nvidia` from Extra Parameters.
+
+4. **liquiflux-xray-api:** set *Plex URL*. Leave *Allowed users* empty. Apply.
+
+5. Open `http://<unraid-ip>:8089` and sign in with Plex: you should see the server status.
+
+6. In Liquiflux: Settings > Discovery > X-Ray Server = `http://<unraid-ip>:8089` and Save. It
+   should say "Saved, signed in to X-Ray".
+
+Both templates already run the containers as `99:100` with a read-only root filesystem, all
+capabilities dropped, `no-new-privileges`, and pid/memory/CPU limits (Extra Parameters). Keep
+those. The scanner's memory and CPU limits (`--memory=8g --cpus=8`) can be changed there.
+
+**Separate networks (recommended).** Compose puts each container on its own network. With the
+templates, do the same once in the terminal, then pick the network in each template's
+*Network Type* (Unraid lists custom networks there):
+
+```bash
+docker network create liquiflux-xray-api
+docker network create liquiflux-xray-scanner
+```
+
+## Install with Docker Compose
+
+```bash
+git clone https://github.com/Foehammer1987/liquiflux-xray-server
+cd liquiflux-xray-server
+cp .env.example .env
+nano .env                      # PLEX_URL, XRAY_APPDATA, MOVIES_PATH and XRAY_MAP at least
+bash unraid-setup.sh           # makes the folders, asks for the Plex token (hidden)
+docker compose up -d           # pulls the images; add --build to build them here instead
+docker compose logs -f xray-scanner
+```
+
+Unraid's Compose Manager plugin works too: point a stack at the cloned folder.
+
+## Timelines you already have
+
+Packs from X-Ray Desktop do this through the upload on the web page. To copy files by hand:
+put timeline `*.json` files in `appdata/liquiflux-xray/timelines`, an `overrides.txt` in
+`appdata/liquiflux-xray/config/`, and a scanner `cache/people` folder in
+`appdata/liquiflux-xray/cache/people` (saves re-reading actors' photos). Then:
+`chown -R 99:100 /mnt/user/appdata/liquiflux-xray/{timelines,config,cache}`.
+
+## Cloudflare Tunnel
+
+In the Cloudflare dashboard: Zero Trust > Networks > Tunnels > your tunnel > Public
+hostnames > Add:
+
+- Subdomain: `xray` (any), your domain
+- Service: **HTTP**, URL: **`<unraid-ip>:8090`**
+
+If your `cloudflared` container is on its own Docker network, connect it to the API's network
+and use `liquiflux-xray-api:8090`, e.g. `docker network connect liquiflux-xray-api cloudflared`
+(Compose names that network `liquiflux-xray_xray-api`).
+
+Then on devices away from home, X-Ray Server = `https://xray.yourdomain`. Liquiflux only sends
+a Plex sign-in over https (or plain http on your own network), so an `http://` address
+outside your network gets nothing.
+
+Recommended on the Cloudflare side (all free):
+- SSL/TLS > Edge Certificates: Always Use HTTPS on, Minimum TLS 1.2.
+- Security > WAF > Rate limiting rules: one rule, URI path starts with `/api/v1/auth/`,
+  20 requests per 10 seconds per IP, block for 10 seconds. (The server limits sign-ins
+  itself too; this stops floods before they reach your house.)
+- Don't put Cloudflare Access in front of this hostname: Liquiflux can't do its login page.
+  Plex sign-in is the gate.
+- Set `XRAY_TRUSTED_PROXIES` on the API to your cloudflared container's address.
+
+## Settings
+
+Template fields and `.env` (Compose) use the same names.
+
+| Setting | Default | What |
+|---|---|---|
+| `PLEX_URL` | (required) | Your Plex server on the LAN, e.g. `http://192.168.1.10:32400` |
+| `XRAY_APPDATA` | (Compose, required) | Folder for timelines, cache, status, packs and the token secret |
+| `MOVIES_PATH`, `XRAY_MAP` | `/mnt/user/movies`, `/movies=/media/movies` | Read films from disk. `XRAY_MAP` is `<Plex's path>=/media/movies`; several joined with `;`. Empty map = read through Plex (slower, shows as a Plex stream) |
+| `XRAY_ALLOWED_USERS` | everyone with access | Leave empty. Or a comma list of Plex usernames or account ids |
+| `XRAY_OWNER_ONLY` | `0` | `1` = only the Plex server's owner |
+| `XRAY_SESSION_HOURS` | `2` | How long a sign-in lasts (1-168). Removing someone's Plex access cuts them off within this time |
+| `XRAY_LAN_PORT`, `XRAY_PUBLIC_PORT` | `8089`, `8090` | Host ports |
+| `XRAY_TRUSTED_PROXIES` | private ranges | Who may say which address a visitor came from (`Cf-Connecting-Ip`). Set it to cloudflared's address to be strict |
+| `XRAY_LAN_CIDRS` | private ranges + 100.64/10 | Who the LAN port answers |
+| `XRAY_SECTIONS` | `auto` | Movie libraries to scan: `auto` = all, or Plex section ids |
+| `XRAY_INTERVAL_MIN`, `XRAY_BATCH` | `30`, `20` | How often to look for new movies, and how many per round |
+| `XRAY_WORKERS`, `XRAY_READERS` | `1`, `3` | Scanner parallelism (1-2 workers suit a GPU shared with Plex) |
+| `XRAY_CPUS`, `XRAY_MEMORY` | `8`, `8g` | Container limits for the scanner (templates: Extra Parameters) |
+| `XRAY_REQUIRE_GPU` | `0` | `1` = stop with an error instead of falling back to the CPU |
+| `NVIDIA_VISIBLE_DEVICES` | `all` | A GPU UUID (`nvidia-smi -L`) to pin one GPU |
+| `XRAY_VERSION` | `latest` | (Compose) image tag, e.g. `0.9.40` |
+
+## How new movies get scanned
+
+Every `XRAY_INTERVAL_MIN` minutes the scanner lists Plex's movie libraries (one request each),
+picks up to `XRAY_BATCH` movies with no timeline that were added over 15 minutes ago (so Plex
+has matched them), and scans them at low priority, matching faces only against each film's
+own Plex cast list. Animated films are detected from their frames and get the cast list only.
+A film that fails is tried again after 1 h, 2 h, 4 h... up to daily. Once a day, films skipped
+as "nomatch" or "nophotos" are looked at again (rescanned only if Plex's cast for them
+changed, e.g. after you fixed the match). Packs dropped into `appdata/liquiflux-xray/import/`
+are imported within a minute.
+
+`config/overrides.txt` fixes titles the animation check gets wrong:
+`<ratingKey> animated` or `<ratingKey> live`, one per line.
+
+## Packs from X-Ray Desktop
+
+Upload on the web page (LAN, signed in as the owner), or drop the `.xrpack` in
+`appdata/liquiflux-xray/import/`. Results: `import/done/<name>.result.json` or
+`import/failed/...`. A pack must be made for this Plex server, by the same scanner version;
+a timeline replaces the server's only when it's newer. Name a pack `*.replace.xrpack` to
+replace regardless.
+
+## API (for apps)
+
+| | |
+|---|---|
+| `POST /api/v1/auth/plex` `{"plexToken":"..."}` | -> `{"token","expiresAt","user":{"id","username","owner"}}`. 401 bad token, 403 no access, 429 too many tries |
+| `GET /api/v1/timeline/<ratingKey>` + `Authorization: Bearer <token>` | the timeline (no title, guid or scan stats), 404 if not scanned |
+| `GET /api/v1/me` | who the session is |
+| `POST /api/v1/auth/logout` | ends the session |
+| LAN port, owner only: `GET /api/v1/status`, `POST /api/v1/admin/import` (raw zip body), `GET /api/v1/admin/import/<id>` | |
+
+## Troubleshooting
+
+- **`GPU: CPU (CUDA not working ...)`**: check `nvidia-smi` works in the Unraid terminal,
+  that the Nvidia Driver plugin is installed and Docker restarted after it, and that the
+  scanner runs with `--runtime=nvidia`. GTX 10-series cards need this image's CUDA 12 build;
+  never "upgrade" onnxruntime-gpu past 1.26 or cuDNN past 9.10 (they dropped Pascal).
+- **Scanner log says it needs the plex_token secret**: the token file is missing or empty,
+  or Docker made a folder in its place. Run the setup script again (it removes an empty
+  folder there) and restart the container.
+- **Liquiflux says "Saved, but X-Ray: ..."**: the message is the server's reason. "no access
+  to this server" means that Plex account isn't shared on this server.
+- **The api log warns "Plex accepts requests from this container without a valid token"**:
+  Plex > Settings > Network > "List of IP addresses and networks that are allowed without
+  auth" covers the Docker network. Then only plex.tv sign-ins work (owner and Plex-account
+  tokens), not shared users' server tokens. Remove the Docker range from that list.
+- **A shared user can't get in**: Liquiflux 0.9.39 and later sign in with the plex.tv
+  account token, which the server checks with plex.tv. An older Liquiflux (or a pasted
+  token) only has a server token; that's checked with your Plex server directly, which needs
+  `PLEX_URL` reachable from the API container. Signing in to Plex again in Liquiflux's
+  Settings fixes it.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

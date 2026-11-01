@@ -1,0 +1,323 @@
+"""Liquiflux X-Ray scanner service for Unraid.
+
+Every XRAY_INTERVAL_MIN minutes: import any .xrpack dropped in /data/import, then scan
+movies Plex has added that have no timeline yet, on the GPU (the round-7 xray_scan.py,
+unchanged). No ports: it talks to nothing but your Plex server (and TMDB if you give it a key).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import requests
+
+import importer
+
+APP = Path(__file__).resolve().parent
+DATA = Path(os.environ.get("XRAY_DATA", "/data"))
+TIMELINES = DATA / "timelines"
+CACHE = DATA / "cache"
+IMPORT = DATA / "import"
+STATUS = DATA / "status" / "status.json"
+STATE = DATA / "status" / "state.json"
+OVERRIDES = DATA / "config" / "overrides.txt"
+MODELS = Path(os.environ.get("XRAY_MODELS", "/models"))
+
+stopping = False
+
+
+def log(*a) -> None:
+    print(time.strftime("%Y-%m-%d %H:%M:%S"), *a, flush=True)
+
+
+def env_int(name: str, default: int, lo: int, hi: int) -> int:
+    try:
+        v = int(os.environ.get(name, default))
+    except ValueError:
+        v = default
+    return max(lo, min(hi, v))
+
+
+def secret(name: str, env: str) -> str:
+    """Docker secrets (files) only; never baked into the image."""
+    path = Path(os.environ.get(env, f"/run/secrets/{name}"))
+    try:
+        return path.read_text(encoding="utf-8-sig").strip()
+    except OSError:
+        return ""
+
+
+def write_json(path: Path, obj) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(obj, indent=1), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+class Plex:
+    def __init__(self, url: str, token: str):
+        self.url = url.rstrip("/")
+        self.http = requests.Session()
+        self.http.headers.update({"X-Plex-Token": token, "Accept": "application/json"})
+        self.token = token
+
+    def get(self, path: str, **params) -> dict:
+        r = self.http.get(self.url + path, params=params, timeout=30, allow_redirects=False)
+        r.raise_for_status()
+        return r.json()["MediaContainer"]
+
+    def redact(self, s: str) -> str:
+        return s.replace(self.token, "[token]") if self.token else s
+
+
+def gpu_check() -> str:
+    """Runs the detector once on the GPU, so a broken CUDA setup shows up at start, not as a
+    silently slow CPU scan."""
+    code = (
+        "import numpy as np, onnxruntime as ort, sys\n"
+        "av = ort.get_available_providers()\n"
+        "if 'CUDAExecutionProvider' not in av: print('no CUDA provider: ' + ','.join(av)); sys.exit(3)\n"
+        f"s = ort.InferenceSession({str(MODELS / 'det_10g.onnx')!r}, providers=['CUDAExecutionProvider'])\n"
+        "i = s.get_inputs()[0]\n"
+        "s.run(None, {i.name: np.zeros((1, 3, 640, 640), np.float32)})\n"
+        "print('ok ' + s.get_providers()[0])\n"
+    )
+    try:
+        p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=180)
+    except subprocess.TimeoutExpired:
+        return "CPU (GPU check timed out)"
+    out = (p.stdout + p.stderr).strip().splitlines()
+    last = out[-1] if out else ""
+    if p.returncode == 0 and last.startswith("ok CUDAExecutionProvider"):
+        try:
+            name = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, timeout=20).stdout.strip().splitlines()[0]
+        except (OSError, IndexError, subprocess.TimeoutExpired):
+            name = "GPU"
+        return f"CUDA ({name})"
+    m = re.search(r"CUDA failure \d+: ([^;]+)", "\n".join(out))
+    why = m.group(1).strip() if m else last
+    return f"CPU (CUDA not working: {why[:200]})"
+
+
+def model_hashes() -> dict:
+    out = {}
+    for n in ("det_10g.onnx", "w600k_r50.onnx"):
+        h = hashlib.sha256()
+        with open(MODELS / n, "rb") as f:
+            for b in iter(lambda: f.read(1 << 20), b""):
+                h.update(b)
+        out[n] = h.hexdigest()
+    return out
+
+
+class Service:
+    def __init__(self):
+        self.plex_url = os.environ.get("PLEX_URL", "").strip()
+        token = secret("plex_token", "PLEX_TOKEN_FILE")
+        if not self.plex_url.startswith(("http://", "https://")) or not token:
+            log("needs PLEX_URL and the plex_token secret (see README)")
+            sys.exit(2)
+        self.plex = Plex(self.plex_url, token)
+        self.token = token
+        self.tmdb = secret("tmdb_key", "TMDB_KEY_FILE")
+        self.interval = env_int("XRAY_INTERVAL_MIN", 30, 5, 1440) * 60
+        self.batch = env_int("XRAY_BATCH", 20, 1, 500)
+        self.settle = env_int("XRAY_SETTLE_MIN", 15, 0, 1440) * 60
+        self.workers = env_int("XRAY_WORKERS", 1, 1, 8)
+        self.readers = env_int("XRAY_READERS", 3, 1, 8)
+        self.sections = [s.strip() for s in os.environ.get("XRAY_SECTIONS", "auto").split(",") if s.strip()]
+        self.maps = [m.strip() for m in os.environ.get("XRAY_MAP", "").split(";") if "=" in m]
+        self.require_gpu = os.environ.get("XRAY_REQUIRE_GPU", "0") in ("1", "true", "yes")
+        self.status = {"state": "starting", "version": "0.9.40"}
+        self.state = self._load_state()
+        self.server_id = ""
+        self.models = {}
+
+    def _load_state(self) -> dict:
+        try:
+            s = json.loads(STATE.read_text(encoding="utf-8"))
+            return s if isinstance(s, dict) else {}
+        except (OSError, ValueError):
+            return {}
+
+    def save(self) -> None:
+        self.status["updated"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        write_json(STATUS, self.status)
+        write_json(STATE, self.state)
+
+    def setup(self) -> None:
+        for d in (TIMELINES, CACHE / "people", IMPORT / "done", IMPORT / "failed", IMPORT / "work", STATUS.parent, OVERRIDES.parent):
+            d.mkdir(parents=True, exist_ok=True)
+        if not OVERRIDES.exists():
+            shutil.copyfile(APP / "overrides.txt", OVERRIDES)
+        # A pack whose import was cut short (restart) goes back in the queue.
+        for p in (IMPORT / "work").glob("*.xrpack"):
+            os.replace(p, IMPORT / p.name)
+        self.models = model_hashes()
+        self.status["gpu"] = gpu_check()
+        log("GPU:", self.status["gpu"])
+        if self.require_gpu and not self.status["gpu"].startswith("CUDA"):
+            self.status.update(state="error", message="XRAY_REQUIRE_GPU is on and CUDA isn't working")
+            self.save()
+            sys.exit(3)
+        while not stopping:
+            try:
+                self.server_id = self.plex.get("/identity")["machineIdentifier"]
+                break
+            except Exception as e:  # noqa: BLE001
+                log("waiting for Plex:", self.plex.redact(str(e))[:200])
+                self.status.update(state="waiting for Plex")
+                self.save()
+                sleep(30)
+        log("Plex server", self.server_id)
+
+    def movie_sections(self) -> list[str]:
+        if self.sections != ["auto"]:
+            return self.sections
+        return [d["key"] for d in self.plex.get("/library/sections").get("Directory", []) if d.get("type") == "movie"]
+
+    def library(self) -> dict[str, dict]:
+        out = {}
+        for s in self.movie_sections():
+            for m in self.plex.get(f"/library/sections/{s}/all", type=1, sort="addedAt:desc").get("Metadata", []):
+                if str(m.get("ratingKey", "")).isdigit():
+                    out[str(m["ratingKey"])] = {"guid": m.get("guid"), "addedAt": m.get("addedAt", 0)}
+        return out
+
+    # ---- packs ----
+    def imports(self, lib: dict[str, dict]) -> None:
+        now = time.time()
+        for p in sorted(IMPORT.glob("*.xrpack")):
+            try:
+                st = p.lstat()
+            except OSError:
+                continue
+            if not p.is_file() or p.is_symlink():
+                continue
+            # Dropped over SMB: wait until it's stopped growing.
+            if not p.name.startswith("upload-") and now - st.st_mtime < 30:
+                continue
+            work = IMPORT / "work" / p.name
+            os.replace(p, work)
+            self.status.update(state="importing", message=f"importing {p.name}")
+            self.save()
+            log("importing", p.name)
+            res = importer.import_pack(work, server_id=self.server_id, timelines=TIMELINES, cache=CACHE, overrides=OVERRIDES, model_sha=self.models, guids={k: v["guid"] for k, v in lib.items()}, replace_all=".replace." in p.name)
+            out = IMPORT / ("done" if res.ok else "failed") / (p.name[: -len(".xrpack")] + ".result.json")
+            write_json(out, res.__dict__)
+            work.unlink(missing_ok=True)
+            log("import", "ok" if res.ok else "FAILED", p.name, res.error or f"{res.timelines_new} new, {res.timelines_replaced} replaced, {res.timelines_kept} kept")
+        self.status["message"] = ""
+
+    # ---- scanning ----
+    def due(self, lib: dict[str, dict]) -> list[str]:
+        now = time.time()
+        fails = self.state.setdefault("fails", {})
+        todo, retry = [], []
+        for k, m in lib.items():
+            f = fails.get(k)
+            if f and now < f.get("next", 0):
+                continue
+            if not (TIMELINES / f"{k}.json").exists():
+                if now - (m.get("addedAt") or 0) >= self.settle:
+                    todo.append(k)
+        # Once a day, titles skipped as "nomatch"/"nophotos" get looked at again (the scanner
+        # rescans one only if Plex's cast for it changed, e.g. after fixing its match).
+        if now - self.state.get("lastRetry", 0) > 86400:
+            self.state["lastRetry"] = now
+            for f in TIMELINES.glob("*.json"):
+                try:
+                    if json.loads(f.read_text(encoding="utf-8")).get("skipped") in ("nomatch", "nophotos"):
+                        retry.append(f.stem)
+                except (OSError, ValueError):
+                    pass
+        return todo[: self.batch] + [k for k in retry if k in lib][:200]
+
+    def scan(self, keys: list[str]) -> None:
+        if not keys:
+            return
+        cmd = [sys.executable, "-I", str(APP / "xray_scan.py"), "--plex", self.plex_url, "--out", str(TIMELINES), "--cache", str(CACHE), "--models", str(MODELS), "--overrides", str(OVERRIDES), "--workers", str(self.workers), "--readers", str(self.readers)]
+        for m in self.maps:
+            cmd += ["--map", m]
+        for k in keys:
+            cmd += ["--item", k]
+        env = {"PATH": os.environ.get("PATH", ""), "HOME": "/tmp", "LD_LIBRARY_PATH": os.environ.get("LD_LIBRARY_PATH", ""), "PLEX_TOKEN": self.token, "PYTHONUNBUFFERED": "1", "ORT_DISABLE_TELEMETRY": "1", "OMP_NUM_THREADS": os.environ.get("OMP_NUM_THREADS", "4")}
+        for k in ("NVIDIA_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"):
+            if k in os.environ:
+                env[k] = os.environ[k]
+        if self.tmdb:
+            env["TMDB_API_KEY"] = self.tmdb
+        self.status.update(state="scanning", queue=len(keys))
+        self.save()
+        log(f"scanning {len(keys)} title(s)")
+        before = {k: (TIMELINES / f"{k}.json").exists() for k in keys}
+        p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, preexec_fn=lambda: os.nice(10))
+        assert p.stdout
+        for line in p.stdout:
+            print(self.plex.redact(line.rstrip())[:2000], flush=True)
+            if stopping:
+                p.terminate()
+        p.wait()
+        now = time.time()
+        fails = self.state.setdefault("fails", {})
+        for k in keys:
+            if (TIMELINES / f"{k}.json").exists():
+                fails.pop(k, None)
+                if not before[k]:
+                    self.status["lastScanned"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+            else:
+                n = fails.get(k, {}).get("n", 0) + 1
+                fails[k] = {"n": n, "next": now + min(3600 * 2 ** (n - 1), 86400)}
+
+    def run(self) -> None:
+        self.setup()
+        while not stopping:
+            try:
+                lib = self.library()
+                self.imports(lib)
+                keys = self.due(lib)
+                self.status["lastRun"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+                self.scan(keys)
+                waiting = len([k for k in lib if not (TIMELINES / f"{k}.json").exists()])
+                self.status.update(state="idle", queue=waiting, movies=len(lib), message="")
+            except Exception as e:  # noqa: BLE001 - keep the service alive; say what happened
+                msg = self.plex.redact(f"{type(e).__name__}: {e}")[:300]
+                log("cycle failed:", msg)
+                self.status.update(state="error", message=msg)
+            self.save()
+            # Packs dropped in are picked up within a minute; scans run every interval.
+            end = time.time() + self.interval
+            while not stopping and time.time() < end:
+                sleep(60)
+                if any(IMPORT.glob("*.xrpack")):
+                    try:
+                        self.imports(self.library())
+                    except Exception as e:  # noqa: BLE001
+                        log("import failed:", self.plex.redact(str(e))[:300])
+                    self.save()
+
+
+def sleep(sec: float) -> None:
+    end = time.time() + sec
+    while not stopping and time.time() < end:
+        time.sleep(min(1, end - time.time()))
+
+
+def _stop(*_):
+    global stopping
+    stopping = True
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, _stop)
+    signal.signal(signal.SIGINT, _stop)
+    os.umask(0o027)
+    Service().run()

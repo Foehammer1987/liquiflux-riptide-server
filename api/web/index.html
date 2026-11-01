@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Liquiflux X-Ray</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<main>
+  <h1>Liquiflux X-Ray</h1>
+  <p class="lede">See who's on screen when you pause a movie in Liquiflux.</p>
+
+  <section id="signed-out" hidden>
+    <p>Sign in with the Plex account you watch with. Only accounts that can use this Plex server get in.</p>
+    <button id="signin" type="button">Sign in with Plex</button>
+    <p id="pin-wait" class="muted" hidden>Waiting for Plex&hellip; finish signing in in the window that opened. <a id="pin-link" href="#" target="_blank" rel="noopener noreferrer">Open Plex sign-in again</a></p>
+  </section>
+
+  <section id="signed-in" hidden>
+    <p>Signed in as <strong id="who"></strong>. <button id="signout" type="button" class="link">Sign out</button></p>
+    <h2>Use it in Liquiflux</h2>
+    <p>In Liquiflux, open Settings &gt; Discovery &gt; X-Ray Server and enter this address:</p>
+    <p><code id="addr"></code></p>
+    <p class="muted">Liquiflux signs in with your Plex account by itself; you don't need to do anything else.</p>
+  </section>
+
+  <section id="owner" hidden>
+    <h2>Server</h2>
+    <dl id="status"></dl>
+    <h2>Import a pack</h2>
+    <p class="muted">A .xrpack from X-Ray Desktop. Only on your home network.</p>
+    <input id="pack" type="file" accept=".xrpack,application/zip">
+    <button id="upload" type="button">Upload</button>
+    <p id="upload-state" class="muted"></p>
+  </section>
+
+  <p id="error" class="error" role="alert" hidden></p>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>

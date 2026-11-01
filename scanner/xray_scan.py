@@ -1,0 +1,1323 @@
+"""Liquiflux X-Ray scanner: who's on screen when, for titles on a Plex server.
+
+Samples a frame every few seconds, finds the faces in it and matches them against the cast's
+photos (Plex's, plus TMDB's when a TMDB key is given). Each match gets a confidence weight from
+how close the match is, how far ahead of the next-best actor it is, the face's size, the
+detector's score and how front-on the face is. Chapters whose faces come out unsure are scanned
+once more at double the resolution. Matches that hold for a few frames in a row become spans,
+written to <out>/<ratingKey>.json for Liquiflux to read (see README.md).
+
+Animated titles are never scanned: Liquiflux shows their whole cast instead.
+"""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import queue
+import re
+import sys
+import threading
+import time
+import urllib.parse
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import av
+import cv2
+import numpy as np
+import onnxruntime as ort
+import requests
+
+SCANNER = "liquiflux-xray 1"
+ANIMATED = {"animation", "anime"}
+
+# The weakest span written. Liquiflux itself names people from 0.45.
+NAME_AT = 0.55
+
+# ArcFace's five landmark spots (eyes, nose, mouth corners) in its 112x112 input.
+ARCFACE_DST = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]], dtype=np.float32)
+
+# --------------------------------------------------------------------------- models
+
+
+def _fixed(s: ort.InferenceSession) -> bool:
+    """DirectML (onnxruntime-directml 1.24) runs these models only at the shapes they were
+    exported with: the detector at 640x640, the embedder one face at a time. CPU takes any.
+    XRAY_FIXED=1 forces the fixed-shape path anywhere, to test it."""
+    return "DmlExecutionProvider" in s.get_providers() or os.environ.get("XRAY_FIXED") == "1"
+
+
+def _session(path: Path) -> ort.InferenceSession:
+    """An ONNX session on the GPU through DirectML (any DX12 card, AMD included) when the
+    onnxruntime-directml package is installed, else on the CPU."""
+    so = ort.SessionOptions()
+    so.log_severity_level = 3
+    available = ort.get_available_providers()
+    if "DmlExecutionProvider" in available:
+        so.enable_mem_pattern = False
+        so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        # Which graphics adapter: XRAY_GPU, else 0. Asking DirectML for its "high performance"
+        # adapter can pick integrated graphics on a PC that has both; set XRAY_GPU to choose.
+        # Check Task Manager's GPU graphs on a new PC.
+        opts = {"device_id": os.environ.get("XRAY_GPU", "0")}
+        try:
+            return ort.InferenceSession(str(path), so, providers=[("DmlExecutionProvider", opts), "CPUExecutionProvider"])
+        except Exception as e:  # noqa: BLE001 - an older onnxruntime without those options
+            print(f"DirectML options {opts} refused ({e}); using its default adapter")
+        return ort.InferenceSession(str(path), so, providers=["DmlExecutionProvider", "CPUExecutionProvider"])
+    providers = [p for p in ("CUDAExecutionProvider",) if p in available]
+    return ort.InferenceSession(str(path), so, providers=providers + ["CPUExecutionProvider"])
+
+
+class Detector:
+    """SCRFD (InsightFace det_10g): face boxes, scores and five landmarks."""
+
+    def __init__(self, path: Path, threshold: float = 0.5, nms: float = 0.4):
+        self.s = _session(path)
+        self.input = self.s.get_inputs()[0].name
+        self.threshold, self.nms = threshold, nms
+        self._centers: dict[tuple[int, int, int], np.ndarray] = {}
+        self.fixed = _fixed(self.s)
+
+    def _anchors(self, h: int, w: int, stride: int) -> np.ndarray:
+        key = (h, w, stride)
+        if key not in self._centers:
+            c = np.stack(np.mgrid[:h, :w][::-1], axis=-1).astype(np.float32)
+            c = (c * stride).reshape(-1, 2)
+            self._centers[key] = np.stack([c] * 2, axis=1).reshape(-1, 2)  # two anchors per spot
+        return self._centers[key]
+
+    def detect(self, img: np.ndarray) -> list[tuple[np.ndarray, float, np.ndarray]]:
+        """Faces in a BGR image, found at the image's own resolution. With fixed 640x640
+        input, a bigger image is looked at as overlapping 640 px tiles (small faces keep
+        every pixel) plus once whole, shrunk to fit (close-ups too big for a tile)."""
+        if not self.fixed:
+            return self._nms(*self._run(img))
+        h, w = img.shape[:2]
+        parts: list[tuple[np.ndarray, np.ndarray, np.ndarray]] = []
+        scale = min(1.0, 640 / max(h, w))
+        small = img if scale == 1 else cv2.resize(img, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
+        b, sc, k = self._run(small, 640)
+        parts.append((b / scale, sc, k / scale))
+        if scale < 1:
+            # Tiles overlap by half, so any face up to 320 px across is whole in one of them.
+            xs = sorted({*range(0, max(w - 640, 0) + 1, 320), max(w - 640, 0)})
+            ys = sorted({*range(0, max(h - 640, 0) + 1, 320), max(h - 640, 0)})
+            for y in ys:
+                for x in xs:
+                    b, sc, k = self._run(img[y : y + 640, x : x + 640], 640)
+                    off = np.array([x, y], dtype=np.float32)
+                    parts.append((b + np.tile(off, 2), sc, k + off))
+        return self._nms(*(np.concatenate(p) for p in zip(*parts, strict=True)))
+
+    def _run(self, img: np.ndarray, size: int | None = None) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """Raw detections in [img]'s pixels: padded (to [size] square, or to a multiple of 32)."""
+        h, w = img.shape[:2]
+        H, W = (size, size) if size else (math.ceil(h / 32) * 32, math.ceil(w / 32) * 32)
+        canvas = np.zeros((H, W, 3), dtype=np.uint8)
+        canvas[:h, :w] = img
+        blob = cv2.dnn.blobFromImage(canvas, 1.0 / 128, (W, H), (127.5, 127.5, 127.5), swapRB=True)
+        out = self.s.run(None, {self.input: blob})
+        boxes, scores, kpss = [], [], []
+        for i, stride in enumerate((8, 16, 32)):
+            sc, bb, kp = (o[0] if o.ndim == 3 else o for o in (out[i], out[i + 3], out[i + 6]))
+            centers = self._anchors(H // stride, W // stride, stride)
+            keep = np.where(sc[:, 0] >= self.threshold)[0]
+            if not len(keep):
+                continue
+            c, d, k = centers[keep], bb[keep] * stride, kp[keep] * stride
+            boxes.append(np.stack([c[:, 0] - d[:, 0], c[:, 1] - d[:, 1], c[:, 0] + d[:, 2], c[:, 1] + d[:, 3]], axis=-1))
+            scores.append(sc[keep, 0])
+            kpss.append(np.stack([np.stack([c[:, 0] + k[:, j], c[:, 1] + k[:, j + 1]], axis=-1) for j in range(0, 10, 2)], axis=1))
+        if not boxes:
+            return np.zeros((0, 4), np.float32), np.zeros(0, np.float32), np.zeros((0, 5, 2), np.float32)
+        return np.concatenate(boxes), np.concatenate(scores), np.concatenate(kpss)
+
+    def _nms(self, boxes: np.ndarray, scores: np.ndarray, kpss: np.ndarray) -> list[tuple[np.ndarray, float, np.ndarray]]:
+        if not len(boxes):
+            return []
+        idx = cv2.dnn.NMSBoxes([[float(b[0]), float(b[1]), float(b[2] - b[0]), float(b[3] - b[1])] for b in boxes], scores.tolist(), self.threshold, self.nms)
+        return [(boxes[i], float(scores[i]), kpss[i]) for i in np.array(idx).reshape(-1)]
+
+
+class Embedder:
+    """ArcFace (InsightFace w600k_r50): a 512-number signature of a face, the same for the same
+    person across photos."""
+
+    def __init__(self, path: Path):
+        self.s = _session(path)
+        self.input = self.s.get_inputs()[0].name
+        self.fixed = _fixed(self.s)
+
+    def embed(self, img: np.ndarray, kpss: list[np.ndarray]) -> np.ndarray:
+        if not kpss:
+            return np.zeros((0, 512), dtype=np.float32)
+        crops = []
+        for kps in kpss:
+            m, _ = cv2.estimateAffinePartial2D(kps.astype(np.float32), ARCFACE_DST, method=cv2.LMEDS)
+            crops.append(cv2.warpAffine(img, m, (112, 112), borderValue=0.0))
+        blob = cv2.dnn.blobFromImages(crops, 1.0 / 127.5, (112, 112), (127.5, 127.5, 127.5), swapRB=True)
+        if self.fixed:  # one face per run (see _fixed)
+            e = np.concatenate([self.s.run(None, {self.input: blob[i : i + 1]})[0] for i in range(len(blob))])
+        else:
+            e = self.s.run(None, {self.input: blob})[0]
+        return e / np.linalg.norm(e, axis=1, keepdims=True)
+
+
+# --------------------------------------------------------------------------- Plex and TMDB
+
+_SECRETS: set[str] = set()
+
+
+def redact(text: object) -> str:
+    """[text] with the Plex token taken out, for anything printed or written to a file."""
+    out = re.sub(r"(X-Plex-Token[=:]\s*)[^&\s'\"]+", r"\1[token]", str(text))
+    for secret in _SECRETS:
+        out = out.replace(secret, "[token]")
+    return out
+
+
+def patiently(what: str, call, tries: int = 9):
+    """Runs [call], waiting out a Plex restart or a busy server: connection refused, timeouts
+    and 5xx answers are tried again after 5 s, 10 s, 20 s and so on, up to a minute apart
+    (about six minutes in all). Anything else, or the last failure, is raised."""
+    wait = 5
+    for n in range(tries):
+        try:
+            return call()
+        except requests.HTTPError as e:
+            if e.response is None or e.response.status_code < 500 or n == tries - 1:
+                raise
+            why = f"HTTP {e.response.status_code}"
+        except (requests.ConnectionError, requests.Timeout) as e:
+            if n == tries - 1:
+                raise
+            why = type(e).__name__
+        print(f"  Plex not answering ({why}) for {what}; trying again in {wait}s")
+        time.sleep(wait)
+        wait = min(wait * 2, 60)
+    raise RuntimeError("unreachable")
+
+
+class Plex:
+    def __init__(self, url: str, token: str):
+        self.url, self.token = url.rstrip("/"), token
+        _SECRETS.add(token)
+        _SECRETS.add(urllib.parse.quote(token))
+        self.http = requests.Session()
+        self.http.headers.update({"X-Plex-Token": token, "Accept": "application/json"})
+
+    def get(self, path: str, **params) -> dict:
+        def call():
+            r = self.http.get(self.url + path, params=params, timeout=30)
+            r.raise_for_status()
+            return r.json()["MediaContainer"]
+
+        return patiently(path.rsplit("/", 1)[-1], call)
+
+    def item(self, key: str) -> dict:
+        return self.get(f"/library/metadata/{key}", includeChapters=1, includeMarkers=1)["Metadata"][0]
+
+    def movies(self, section: str) -> list[dict]:
+        return self.get(f"/library/sections/{section}/all", type=1, sort="addedAt:desc").get("Metadata", [])
+
+    def photo(self, thumb: str) -> str:
+        if thumb.startswith("http"):
+            return thumb
+        q = urllib.parse.urlencode({"url": thumb, "width": 400, "height": 400})
+        return f"{self.url}/photo/:/transcode?{q}"
+
+    def stream_url(self, part_key: str) -> str:
+        """The file itself, read straight from Plex (it answers range requests, so seeking
+        only fetches what's needed). The token goes in a header (see av_options), so it never
+        shows up in an error message."""
+        return f"{self.url}{part_key}?download=1"
+
+    def av_options(self, src: str) -> dict:
+        opts = {"rw_timeout": "30000000"}
+        if src.startswith(self.url):
+            opts["headers"] = f"X-Plex-Token: {self.token}\r\n"
+        return opts
+
+
+class Tmdb:
+    """More photos of each actor than Plex's one, when a TMDB API key (v3) is given."""
+
+    def __init__(self, key: str | None):
+        self.key = key
+        self.http = requests.Session()
+
+    def photos(self, name: str, limit: int = 6) -> list[str]:
+        if not self.key:
+            return []
+        try:
+            r = self.http.get("https://api.themoviedb.org/3/search/person", params={"api_key": self.key, "query": name}, timeout=20).json()
+            hits = [p for p in r.get("results", []) if p.get("name", "").lower() == name.lower()] or r.get("results", [])[:1]
+            if not hits:
+                return []
+            imgs = self.http.get(f"https://api.themoviedb.org/3/person/{hits[0]['id']}/images", params={"api_key": self.key}, timeout=20).json()
+            profiles = sorted(imgs.get("profiles", []), key=lambda p: -p.get("vote_count", 0))[:limit]
+            return [f"https://image.tmdb.org/t/p/w342{p['file_path']}" for p in profiles]
+        except Exception as e:  # noqa: BLE001 - extra photos are a bonus
+            print(f"  tmdb {name}: {e}")
+            return []
+
+
+# --------------------------------------------------------------------------- animation check
+
+
+def flatness(img: np.ndarray) -> tuple[float, float]:
+    """How drawn a frame looks. Returns (flat, colours):
+    flat    - share of pixels in perfectly smooth patches (3x3 spread under 1 level). Film
+              grain, sensor noise and real texture keep this low in live action; cel shading
+              and clean renders push it up.
+    colours - distinct colours per 1000 pixels after rounding to 5 bits a channel. Drawn
+              frames use few."""
+    small = cv2.resize(img, (480, round(480 * img.shape[0] / img.shape[1])), interpolation=cv2.INTER_AREA)
+    g = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY).astype(np.float32)
+    mean = cv2.blur(g, (3, 3))
+    spread = np.sqrt(np.maximum(cv2.blur(g * g, (3, 3)) - mean * mean, 0))
+    # Black bars and black frames are flat in any film: leave them out.
+    lit = g > 24
+    if lit.mean() < 0.2:
+        return math.nan, math.nan
+    flat = float((spread[lit] < 1.0).mean())
+    q = (small[lit] >> 3).astype(np.int32)
+    colours = len(np.unique(q[:, 0] * 1024 + q[:, 1] * 32 + q[:, 2])) / lit.sum() * 1000
+    return flat, float(colours)
+
+
+@dataclass
+class Probe:
+    frames: int
+    face_frames: float  # share of frames with a clearly visible face
+    match_frames: float  # share with a face matched to the cast
+    flat: float
+    colours: float
+    animated: bool
+    reason: str
+    kind: str = "live"  # "live", "animated", or "nomatch" (faces, but not the cast's)
+
+
+def judge(frames: int, face_frames: float, match_frames: float, flat: float, colours: float) -> tuple[str, str]:
+    """Animated (or mostly motion capture) or live action, from the probe's numbers. Matching
+    real actors is the strongest sign of live action; many faces that aren't the cast's mean
+    motion capture; a drawn look with no matches is the sign of animation. All but live
+    action get the cast list only. Returns "live", "animated" or "nomatch", and why."""
+    if frames < 10:
+        return "live", "too few frames to judge; scanned as live action"
+    if match_frames >= 0.12:
+        return "live", f"cast matched in {match_frames:.0%} of frames"
+    drawn = (flat >= 0.45) + (colours <= 25) + (face_frames < 0.15)
+    if match_frames < 0.04 and drawn >= 2:
+        return "animated", f"drawn look (flat {flat:.2f}, colours {colours:.0f}, faces in {face_frames:.0%}) and almost no cast matches"
+    # Plenty of faces but hardly any of them the cast's (Avatar: faces in 68% of frames, cast
+    # in 5%; live films 30-55%, Spaceman's bearded, helmet-lit Sandler 10% of 52%). Motion capture, or Plex matched the file to the wrong film,
+    # or the cast's photos are decades newer than the film. A scan would name nobody, so it
+    # isn't worth the time: the cast list shows, and the file is tried again if Plex's cast
+    # for it changes (a fixed match).
+    if face_frames >= 0.3 and match_frames < face_frames / 6:
+        return "nomatch", f"faces in {face_frames:.0%} of frames but the cast in only {match_frames:.0%} (motion capture, a wrong Plex match, or old photos)"
+    return "live", f"not clearly drawn (flat {flat:.2f}, colours {colours:.0f}, faces in {face_frames:.0%}, matches {match_frames:.0%})"
+
+
+# --------------------------------------------------------------------------- the scan
+
+
+@dataclass
+class Person:
+    tag: str
+    id: int | None
+    role: str | None  # several joined with " / " for an actor with more than one
+    thumb: str | None
+    roles: int = 1  # characters this actor plays: more than one can share a frame (twins by VFX)
+    alike: list[int] = field(default_factory=list)  # cast too alike to tell apart (real twins)
+
+
+def cast_from(roles: list[dict], limit: int = 60) -> list[Person]:
+    """Plex's cast, one entry per actor. Plex lists an actor once per character, so an
+    actor playing twins (or several parts) is merged, keeping every character name."""
+    people: list[Person] = []
+    by: dict[str, Person] = {}
+    for r in roles:
+        tag = r.get("tag")
+        if not tag:
+            continue
+        key = str(r.get("id") or tag)
+        if key in by:
+            p = by[key]
+            if r.get("role") and r.get("role") not in (p.role or "").split(" / "):
+                p.role = f"{p.role} / {r['role']}" if p.role else r["role"]
+                p.roles += 1
+            continue
+        if len(people) >= limit:
+            continue
+        p = Person(tag, r.get("id"), r.get("role"), r.get("thumb"))
+        by[key] = p
+        people.append(p)
+    return people
+
+
+def lookalikes(refs: list[np.ndarray], threshold: float = 0.45) -> dict[int, set[int]]:
+    """Cast members whose own photos already match each other (twins, siblings, an actor
+    and the double credited beside them). Different people's photos rarely score above
+    0.3; at 0.45 the matcher can't be trusted to tell them apart."""
+    out: dict[int, set[int]] = {}
+    for i in range(len(refs)):
+        for j in range(i + 1, len(refs)):
+            if len(refs[i]) and len(refs[j]) and float((refs[i] @ refs[j].T).max()) >= threshold:
+                out.setdefault(i, set()).add(j)
+                out.setdefault(j, set()).add(i)
+    return out
+
+
+@dataclass
+class Face:
+    t: float
+    box: np.ndarray
+    det: float
+    kps: np.ndarray
+    emb: np.ndarray
+    h_rel: float  # face height as a share of the frame's
+    h_px: float  # face height in the pixels it was looked at in (a rescan doubles it)
+    frontal: float  # 1 = looking at the camera, 0 = side on
+    person: int = -1
+    sim: float = 0.0
+    best: float = 0.0  # closest any cast photo came, matched or not (under ~0.2: not in the cast list)
+    w: int = 0  # width of the frame it was found in
+    conf: float = 0.0
+
+
+@dataclass
+class Chapter:
+    start: float
+    end: float
+    title: str = ""
+    confidence: float | None = None
+    rescanned: bool = False
+    faces: int = 0
+
+
+def cover(chapters: list[Chapter], dur: float, block: float = 600, gap: float = 60) -> list[Chapter]:
+    """The film's chapters with every stretch they leave out (a minute or more) filled with
+    ten-minute blocks. Some Plex chapter lists cover only part of the film (Jack's only chapter
+    is its credits), and quality and rescans go by chapter, so a good scan rated 0.0."""
+    chapters = sorted((c for c in chapters if c.end > c.start), key=lambda c: c.start)
+    out: list[Chapter] = []
+    at = 0.0
+
+    def fill(a: float, b: float):
+        if b - a < gap:
+            return
+        n = max(1, round((b - a) / block))
+        step = (b - a) / n
+        out.extend(Chapter(a + i * step, b if i == n - 1 else a + (i + 1) * step) for i in range(n))
+
+    for c in chapters:
+        fill(at, c.start)
+        out.append(c)
+        at = max(at, c.end)
+    fill(at, dur)
+    return out
+
+
+@dataclass
+class Scan:
+    step: float
+    width: int
+    faces: dict[float, list[Face]] = field(default_factory=dict)  # by sample time
+
+
+@dataclass
+class Pending:
+    """A title between its first pass and its finish: everything the rescan and the finish
+    need, so another worker process can take it over (it travels pickled)."""
+
+    key: str
+    dest: Path
+    base: dict
+    probe: Probe
+    people: list[Person]
+    refs: list[np.ndarray]
+    src: str
+    scan: Scan
+    chapters: list[Chapter]
+    unsure: list[int]  # chapters that need their rescan
+    clock: float
+    first: float
+    second: float = 0.0
+
+
+def _clamp(x: float) -> float:
+    return 0.0 if x < 0 else 1.0 if x > 1 else x
+
+
+def frontal(kps: np.ndarray) -> float:
+    le, re_, nose = kps[0], kps[1], kps[2]
+    eyes = np.linalg.norm(re_ - le)
+    if eyes < 1:
+        return 0.0
+    return float(_clamp(1 - abs(nose[0] - (le[0] + re_[0]) / 2) / eyes / 0.5))
+
+
+def face_confidence(f: Face, second: float) -> float:
+    """The weight of one match, 0-1. Each part scales it down from 1:
+    match  - cosine similarity to the actor's best photo (0.28 = barely, 0.55+ = sure)
+    margin - how far ahead of the next-best actor (0.12 apart counts fully)
+    size   - faces seen small are less reliable (20 px tall counts little, 80 px fully);
+             a rescan at double the resolution sees them twice as big
+    det    - the detector's own score
+    pose   - side-on faces match worse."""
+    match = _clamp((f.sim - 0.28) / (0.55 - 0.28)) ** 0.5
+    margin = _clamp((f.sim - second) / 0.12)
+    size = _clamp((f.h_px - 20) / (80 - 20))
+    det = _clamp((f.det - 0.5) / 0.4)
+    return float(match * (0.35 + 0.65 * margin) * (0.5 + 0.5 * size) * (0.6 + 0.4 * det) * (0.6 + 0.4 * f.frontal))
+
+
+class Scanner:
+    def __init__(self, models: Path, plex: Plex, tmdb: Tmdb, cache: Path, step: float, width: int, proof: Path | None = None, readers: int = 3):
+        self.det = Detector(models / "det_10g.onnx")
+        self.emb = Embedder(models / "w600k_r50.onnx")
+        self.plex, self.tmdb, self.cache = plex, tmdb, cache
+        self.step, self.width, self.proof, self.readers = step, width, proof, readers
+        (cache / "people").mkdir(parents=True, exist_ok=True)
+        self.read_errors: list[float] = []  # where reading the current film broke off
+
+    # ---- reference photos
+
+    def _photo_faces(self, url: str) -> np.ndarray | None:
+        mine = url.startswith(self.plex.url)
+        try:
+            def call():
+                r = (self.plex.http if mine else requests).get(url, timeout=20)
+                r.raise_for_status()
+                return r
+
+            # Only Plex's own photos are worth waiting for; another site's missing photo is
+            # just missing.
+            r = patiently("a cast photo", call) if mine else call()
+            img = cv2.imdecode(np.frombuffer(r.content, np.uint8), cv2.IMREAD_COLOR)
+        except Exception:  # noqa: BLE001
+            return None
+        if img is None:
+            return None
+        # A headshot: the biggest face in it. A face filling the photo is too big for the
+        # detector at full size (Fassbender's Plex photo found nothing at 640 px), so the photo
+        # is tried at a few sizes, longest side first at 320 px.
+        faces = []
+        for side in (320, 480, 240, 640):
+            k = side / max(img.shape[:2])
+            sized = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
+            faces = self.det.detect(sized)
+            if faces:
+                img = sized
+                break
+        if not faces:
+            return None
+        _box, _, kps = max(faces, key=lambda f: (f[0][2] - f[0][0]) * (f[0][3] - f[0][1]))
+        return self.emb.embed(img, [kps])[0]
+
+    def references(self, p: Person) -> np.ndarray:
+        """Signatures of [p]'s face from their photos, cached by name."""
+        name = hashlib.sha1(f"{p.tag}|{p.thumb}|{bool(self.tmdb.key)}|sizes2".encode()).hexdigest()[:16]
+        f = self.cache / "people" / f"{name}.npy"
+        if f.exists():
+            return np.load(f)
+        urls = ([self.plex.photo(p.thumb)] if p.thumb else []) + self.tmdb.photos(p.tag)
+        embs = [e for e in (self._photo_faces(u) for u in urls) if e is not None]
+        arr = np.stack(embs) if embs else np.zeros((0, 512), dtype=np.float32)
+        if not embs:
+            return arr  # not cached: a later run (or a better photo in Plex) may find a face
+        # Several workers may meet the same actor at once: write aside, then swap in whole.
+        tmp = f.with_name(f"{f.stem}.{os.getpid()}.npy")
+        np.save(tmp, arr)
+        os.replace(tmp, f)
+        return arr
+
+    # ---- frames
+
+    def frames(self, src: str, times: list[float], width: int):
+        """(time, BGR frame [width] wide) at the keyframe at or just before each time.
+
+        [readers] threads each read and decode their own stretch of the film, a few frames
+        ahead, while the caller has the GPU look at the frames already here. Reading over the
+        network and decoding is most of the time a frame takes."""
+        n = self.readers if len(times) >= self.readers * 8 else 1
+        if n <= 1:
+            yield from self._frames(src, times, width)
+            return
+        q: queue.Queue = queue.Queue(maxsize=n * 4)
+        stop = threading.Event()
+        done = object()
+
+        def read(part: list[float]):
+            try:
+                for item in self._frames(src, part, width):
+                    while not stop.is_set():
+                        try:
+                            q.put(item, timeout=0.5)
+                            break
+                        except queue.Full:
+                            pass
+                    if stop.is_set():
+                        return
+            except Exception as e:  # noqa: BLE001 - the other stretches carry on
+                print(f"  reader: {redact(e)}")
+                self.read_errors.append(part[0] if part else 0.0)
+            finally:
+                q.put(done)
+
+        size = math.ceil(len(times) / n)
+        threads = [threading.Thread(target=read, args=(times[i : i + size],), daemon=True) for i in range(0, len(times), size)]
+        for th in threads:
+            th.start()
+        seen: set[int] = set()
+        left = len(threads)
+        try:
+            while left:
+                item = q.get()
+                if item is done:
+                    left -= 1
+                    continue
+                key = round(item[0] * 20)  # two stretches can meet on the same keyframe
+                if key in seen:
+                    continue
+                seen.add(key)
+                yield item
+        finally:
+            stop.set()
+
+    def _frames(self, src: str, times: list[float], width: int):
+        """[frames] for one reader, in order. Only keyframes are decoded, so a 4K file costs
+        one picture per sample, not every frame.
+
+        Two ways to reach them. Seeking to each time fetches a burst of the file around it
+        (measured on a test PC: ~74 MB/s pulled for a 2.7 Mbps film, mostly thrown away).
+        Reading straight through fetches every byte once. Whichever moves fewer bytes wins:
+        straight through for ordinary films and stretches of dense samples, seeking for sparse
+        samples in a big 4K remux."""
+        if not times:
+            return
+        with self._open(src) as c:
+            v = c.streams.video[0]
+            v.codec_context.skip_frame = "NONKEY"
+            tb = float(v.time_base)
+            rate = (c.bit_rate or 20_000_000) / 8  # bytes a second
+            span = max(times[-1] - times[0], 1.0)
+            per_seek = max(4_000_000, rate * 4)
+            through = rate * span <= len(times) * per_seek
+            # Frame threading holds pictures back a few packets, which reading straight
+            # through can't wait for; slice threading hands each one back at once.
+            v.thread_type = "SLICE" if through else "AUTO"
+            frames = self._through(c, v, tb, times) if through else self._seeking(c, v, tb, times)
+            for at, frame in frames:
+                h = round(frame.height * width / frame.width / 2) * 2
+                yield at, frame.reformat(width=width, height=h, format="bgr24").to_ndarray()
+
+    def _open(self, src: str):
+        """Opens the film, waiting out a Plex restart the way Plex.get does."""
+        wait = 5
+        for n in range(9):
+            try:
+                return av.open(src, options=self.plex.av_options(src))
+            except (av.error.FFmpegError, OSError) as e:
+                text = str(e)
+                busy = any(k in text for k in ("5XX", "Connection refused", "timed out", "Server returned 5"))
+                if not busy or n == 8:
+                    raise RuntimeError(redact(text)) from None
+                print(f"  Plex not answering the film ({redact(text)[:80]}); trying again in {wait}s")
+                time.sleep(wait)
+                wait = min(wait * 2, 60)
+        raise RuntimeError("unreachable")
+
+    def _seeking(self, c, v, tb: float, times: list[float]):
+        last = None
+        for t in times:
+            try:
+                c.seek(int(t / tb), stream=v, backward=True, any_frame=False)
+                frame = next(c.decode(v))
+            except (StopIteration, av.error.FFmpegError):
+                continue
+            at = float(frame.pts * tb) if frame.pts is not None else t
+            if last is not None and abs(at - last) < 0.05:
+                continue  # the same keyframe as the last sample
+            last = at
+            yield at, frame
+
+    def _through(self, c, v, tb: float, times: list[float]):
+        """Reads from just before the first time to the last, decoding for each time the
+        first keyframe within half a step of it (none there: that time is skipped)."""
+        tol = self.step / 2
+        if times[0] > tol:
+            try:
+                c.seek(int((times[0] - tol) / tb), stream=v, backward=True, any_frame=False)
+            except av.error.FFmpegError:
+                pass
+        i = 0
+        try:
+            for pkt in c.demux(v):
+                if pkt.pts is None or not pkt.is_keyframe:
+                    continue
+                at = float(pkt.pts * tb)
+                while i < len(times) and times[i] + tol < at:
+                    i += 1  # no keyframe near this time
+                if i >= len(times):
+                    break
+                if at < times[i] - tol:
+                    continue
+                try:
+                    decoded = v.codec_context.decode(pkt)
+                except av.error.FFmpegError:
+                    decoded = []
+                # A frame carries its own time; a decoder may still hand one back late.
+                for f in decoded:
+                    yield (float(f.pts * tb) if f.pts is not None else at), f
+                while i < len(times) and times[i] - tol <= at:
+                    i += 1
+        except av.error.FFmpegError as e:
+            print(f"  read stopped at {times[min(i, len(times) - 1)]:.0f}s: {redact(e)}")
+            self.read_errors.append(times[min(i, len(times) - 1)])
+        try:
+            for f in v.codec_context.decode(None):
+                yield (float(f.pts * tb) if f.pts is not None else times[-1]), f
+        except av.error.FFmpegError:
+            pass
+
+    def analyse(self, img: np.ndarray, t: float) -> list[Face]:
+        found = self.det.detect(img)
+        if not found:
+            return []
+        embs = self.emb.embed(img, [k for _, _, k in found])
+        H = img.shape[0]
+        return [Face(t=t, box=b, det=s, kps=k, emb=e, h_rel=float((b[3] - b[1]) / H), h_px=float(b[3] - b[1]), frontal=frontal(k), w=img.shape[1]) for (b, s, k), e in zip(found, embs)]
+
+    # ---- animation check
+
+    def probe(self, src: str, dur: float, refs: list[np.ndarray], people: list[Person], n: int = 40) -> Probe:
+        """Looks at [n] frames spread over the middle 90% of the title to tell animation
+        from live action."""
+        times = np.linspace(dur * 0.05, dur * 0.95, n).tolist()
+        faces: dict[float, list[Face]] = {}
+        flats, colours = [], []
+        self.read_errors.clear()
+        for t, img in self.frames(src, times, self.width):
+            faces[t] = self.analyse(img, t)
+            f, c = flatness(img)
+            if not math.isnan(f):
+                flats.append(f)
+                colours.append(c)
+        self.match(faces, refs, people)
+        k = max(len(faces), 1)
+        face_frames = sum(1 for fs in faces.values() if any(f.h_rel >= 0.06 for f in fs)) / k
+        match_frames = sum(1 for fs in faces.values() if any(f.conf >= 0.45 for f in fs)) / k
+        flat = float(np.median(flats)) if flats else 0.0
+        col = float(np.median(colours)) if colours else 999.0
+        if self.read_errors and len(faces) < n // 2:
+            raise RuntimeError(f"reading the film broke off ({len(faces)} of {n} probe frames); not written, the next run tries again")
+        kind, reason = judge(len(faces), face_frames, match_frames, flat, col)
+        return Probe(len(faces), round(face_frames, 3), round(match_frames, 3), round(flat, 3), round(col, 1), kind == "animated", reason, kind)
+
+    # ---- matching
+
+    @staticmethod
+    def match(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[Person] | None = None):
+        """Gives each face its likeliest actor and weight. One actor per frame, normally: the
+        surest pair wins and the other face falls back to its next choice. An actor who
+        plays several characters may fill several faces in a frame. For lookalikes, the
+        margin is taken over everyone else, since a close call between twins says nothing
+        about whether it's one of them."""
+        people = people or []
+        multi = {i for i, p in enumerate(people) if p.roles > 1}
+        alike = {i: set(p.alike) for i, p in enumerate(people) if p.alike}
+        owners = np.concatenate([np.full(len(r), i) for i, r in enumerate(refs)]) if refs else np.zeros(0, int)
+        R = np.concatenate([r for r in refs if len(r)]) if any(len(r) for r in refs) else np.zeros((0, 512), np.float32)
+        n = len(refs)
+        for fs in faces.values():
+            if not fs or not len(R):
+                continue
+            sims = np.stack([f.emb for f in fs]) @ R.T  # faces x photos
+            per = np.full((len(fs), n), -1.0)
+            for j in range(n):
+                cols = owners == j
+                if cols.any():
+                    per[:, j] = sims[:, cols].max(axis=1)
+            for i, f in enumerate(fs):
+                f.person, f.sim, f.conf, f.best = -1, 0.0, 0.0, float(per[i].max())
+            pairs = sorted(((per[i, j], i, j) for i in range(len(fs)) for j in range(n) if per[i, j] >= 0.28), reverse=True)
+            taken_f, taken_p = set(), set()
+            for s, i, j in pairs:
+                if i in taken_f or (j in taken_p and j not in multi):
+                    continue
+                taken_f.add(i)
+                taken_p.add(j)
+                f = fs[i]
+                f.person, f.sim = j, float(s)
+                second = max([per[i, k] for k in range(n) if k != j and k not in alike.get(j, ())] or [0.0])
+                f.conf = face_confidence(f, float(second))
+
+    # ---- chapters
+
+    @staticmethod
+    def rate(ch: Chapter, faces: dict[float, list[Face]]):
+        """A chapter's confidence: the average weight of its faces big enough to judge (32 px
+        or more where they were looked at) that look like someone in the cast (closest photo
+        0.3 or more; a cast face nobody could name surely counts against it). Faces like
+        nobody in the cast (extras, passers-by, Avatar's Na'vi) neither help nor count
+        against it, so a motion-capture film still gets its human scenes. Also returns how
+        many faces were too small to judge, and how many cast-like faces were near misses
+        (closest photo 0.3-0.45 but not named surely): the ones a sharper look might settle."""
+        inside = [f for t, fs in faces.items() if ch.start <= t < ch.end for f in fs]
+        big = [f for f in inside if f.h_px >= 32 and f.best >= 0.3]
+        small = sum(1 for f in inside if f.h_px < 32)
+        near = sum(1 for f in big if f.conf < 0.45 and f.best < 0.45)
+        ch.faces = len(inside)
+        ch.confidence = round(sum(f.conf for f in big) / len(big), 3) if big else None
+        return ch.confidence, len(big), small, near
+
+    # ---- spans
+
+    def spans(self, faces: dict[float, list[Face]], people: int) -> list[list]:
+        """Runs of frames where the same actor was matched become one span. Its confidence is
+        the mean of its three best faces, scaled by how many frames agreed (one frame alone
+        counts for about 75%, three for about 90%)."""
+        out = []
+        times = sorted(faces)
+        gap = self.step * 2.5
+        for p in range(people):
+            hits = [(t, f.conf) for t in times for f in faces[t] if f.person == p and f.conf >= 0.15]
+            run: list[tuple[float, float]] = []
+            for hit in hits + [(math.inf, 0.0)]:
+                if run and hit[0] - run[-1][0] > gap:
+                    best = sorted((c for _, c in run), reverse=True)[:3]
+                    agree = 1 - math.exp(-len(run) / 2)
+                    conf = sum(best) / len(best) * (0.55 + 0.45 * agree)
+                    # Liquiflux names people from 0.45, but on the test films wrong and
+                    # doubtful matches scored 0.45-0.56 and all at 0.6 and up were right, so
+                    # spans under 0.55 aren't written at all.
+                    if conf >= NAME_AT:
+                        out.append([round(max(0.0, run[0][0] - self.step / 2), 1), round(run[-1][0] + self.step / 2, 1), p, round(conf, 3)])
+                    run = []
+                run.append(hit)
+        return sorted(out)
+
+    # ---- one title
+
+    def scan(self, key: str, src: str | None, out: Path, force: bool = False, treat: str | None = None, probe_only: bool = False) -> dict | None:
+        """Scans one title start to finish. [treat] is an override ("animated" or "live")
+        that skips the animation check."""
+        p = self.first_pass(key, src, out, force, treat, probe_only)
+        if not isinstance(p, Pending):
+            return p
+        if p.unsure:
+            self.rescan(p)
+        return self.finish(p)
+
+    def first_pass(self, key: str, src: str | None, out: Path, force: bool = False, treat: str | None = None, probe_only: bool = False) -> dict | Pending | None:
+        """Everything up to the rescans: cast photos, the animation check, the first pass,
+        matching, and which chapters came out unsure. A dict or None when there's nothing
+        more to do (probe only, animated, already scanned, no cast)."""
+        item = self.plex.item(key)
+        title = item.get("title", key)
+        genres = {g.get("tag", "").lower() for g in item.get("Genre", [])}
+        roles = item.get("Role", [])
+        if item.get("type") == "episode" and item.get("grandparentRatingKey"):
+            show = self.plex.item(item["grandparentRatingKey"])
+            genres |= {g.get("tag", "").lower() for g in show.get("Genre", [])}
+            roles = roles + [r for r in show.get("Role", []) if r.get("tag") not in {x.get("tag") for x in roles}]
+        dest = out / f"{key}.json"
+        people = cast_from(roles)
+        cast_ids = sorted(p.id for p in people if p.id is not None)
+        if dest.exists() and not force and not probe_only:
+            try:
+                had = json.loads(dest.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                had = {}
+            # A title skipped because its faces weren't the cast's, or its cast had no usable
+            # photos, is tried again once Plex's cast for it changes (its match was fixed).
+            # (Files from the first version of that rule said "mostly motion capture" instead.)
+            older = str(had.get("probe", {}).get("reason", "")).startswith("mostly motion capture")
+            if not older and not (had.get("skipped") in ("nomatch", "nophotos") and had.get("castIds") != cast_ids):
+                print(f"{title}: already scanned")
+                return None
+        if not people:
+            print(f"{title}: Plex has no cast")
+            return None
+
+        clock = time.time()
+        print(f"{title}: {len(people)} cast, fetching photos")
+        refs = [self.references(p) for p in people]
+        print(f"  photos with a usable face: {sum(1 for r in refs if len(r))}/{len(people)}")
+        for i, others in lookalikes(refs).items():
+            people[i].alike = sorted(others)
+            print(f"  lookalikes: {people[i].tag} ~ {', '.join(people[k].tag for k in sorted(others))}")
+        for p in people:
+            if p.roles > 1:
+                print(f"  several roles: {p.tag} as {p.role}")
+        if not any(len(r) for r in refs) and not probe_only:
+            # Nobody can be named without a photo: not worth reading the film.
+            print("  skipped: no cast photo has a usable face")
+            out.mkdir(parents=True, exist_ok=True)
+            dest.write_text(json.dumps({"v": 1, "scanner": SCANNER, "ratingKey": key, "guid": item.get("guid"), "title": title, "animated": False, "skipped": "nophotos", "castIds": cast_ids, "people": [], "spans": []}), encoding="utf-8")
+            return None
+
+        part = item["Media"][0]["Part"][0]
+        src = src or self.plex.stream_url(part["key"])
+        dur = item.get("duration", 0) / 1000
+        # Leave out the intro and credits Plex has found.
+        skip = [(m["startTimeOffset"] / 1000, m["endTimeOffset"] / 1000) for m in item.get("Marker", []) if m.get("type") in ("intro", "credits")]
+        times = [t for t in np.arange(self.step / 2, dur, self.step).tolist() if not any(a <= t < b for a, b in skip)]
+
+        # Animated or not: an override, else a quick look at the frames themselves. Plex's
+        # genres can't decide it (only some animated films are tagged Animation), but a tag
+        # is a hint the frames must back up.
+        if treat:
+            probe = Probe(0, 0, 0, 0, 0, treat == "animated", "override", treat)
+        else:
+            probe = self.probe(src, dur, refs, people)
+            if genres & ANIMATED and not probe.animated and probe.match_frames < 0.12:
+                probe.animated, probe.kind, probe.reason = True, "animated", f"tagged {'/'.join(sorted(genres & ANIMATED))}, and {probe.reason}"
+        label = {"animated": "animated", "nomatch": "skipped, faces aren't the cast's"}.get(probe.kind, "live action")
+        print(f"  {label}: {probe.reason}  ({time.time() - clock:.0f}s)")
+        base = {"v": 1, "scanner": SCANNER, "ratingKey": key, "guid": item.get("guid"), "title": title, "scanned": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        if probe_only:
+            return {**base, "probe": probe.__dict__}
+        if probe.kind in ("animated", "nomatch"):
+            # Written all the same, so the library run doesn't look at it again; with no spans
+            # Liquiflux shows the cast list.
+            out.mkdir(parents=True, exist_ok=True)
+            skipped = {"skipped": "nomatch", "castIds": cast_ids} if probe.kind == "nomatch" else {}
+            dest.write_text(json.dumps({**base, "animated": probe.kind == "animated", **skipped, "probe": probe.__dict__, "people": [], "spans": []}), encoding="utf-8")
+            return None
+
+        scan = Scan(self.step, self.width)
+        t0 = time.time()
+        self.read_errors.clear()
+        for n, (t, img) in enumerate(self.frames(src, times, self.width)):
+            scan.faces[t] = self.analyse(img, t)
+            if n and n % 200 == 0:
+                done = t / max(dur, 1)
+                print(f"  {done:5.1%}  {n} frames  {time.time() - t0:.0f}s")
+        first = time.time() - t0
+        # Reading broke off (Plex restarted mid-film, say) and much of the film is missing:
+        # write nothing, so a later run scans it again.
+        if self.read_errors and len(scan.faces) < 0.8 * len(times):
+            raise RuntimeError(f"reading the film broke off ({len(scan.faces)} of {len(times)} frames); not written, the next run tries again")
+        self.match(scan.faces, refs, people)
+
+        chapters = cover([Chapter(c["startTimeOffset"] / 1000, c["endTimeOffset"] / 1000, c.get("tag", "")) for c in item.get("Chapter", [])], dur)
+
+        unsure = []
+        for i, ch in enumerate(chapters):
+            conf, big, small, near = self.rate(ch, scan.faces)
+            # Rescan only where more pixels can help: mostly small faces, or near misses. Big,
+            # clear faces that match nobody are a photo problem, not a resolution one (seen on
+            # The Counselor: rescans took half the time and helped nothing).
+            if (small >= 4 and small > 2 * big) or (big >= 3 and conf is not None and conf < 0.5 and near >= max(2, big // 4)):
+                unsure.append(i)
+        if unsure:
+            print(f"  {len(unsure)} unsure chapter(s) to rescan")
+        return Pending(key, dest, base, probe, people, refs, src, scan, chapters, unsure, clock, first)
+
+    def rescan(self, p: Pending):
+        """One rescan at double the resolution for each chapter that came out unsure."""
+        t1 = time.time()
+        scan, refs, people, src = p.scan, p.refs, p.people, p.src
+        print(f"{p.base['title']}: rescanning {len(p.unsure)} chapter(s)")
+        for i in p.unsure:
+            ch = p.chapters[i]
+            conf = ch.confidence
+            at = [t for t in scan.faces if ch.start <= t < ch.end]
+            if not at:
+                continue
+            again = {t: self.analyse(img, t) for t, img in self.frames(src, at, self.width * 2)}
+            self.match(again, refs, people)
+            # Keep whichever look at each frame found more, by total weight. (A seek to a
+            # keyframe's own time lands on it again, give or take rounding.)
+            for t, fs in again.items():
+                near = min(at, key=lambda x: abs(x - t))
+                if abs(near - t) < 0.05 and sum(f.conf for f in fs) >= sum(f.conf for f in scan.faces[near]):
+                    for f in fs:
+                        f.t = near
+                    scan.faces[near] = fs
+            before = conf
+            ch.rescanned = True
+            self.rate(ch, scan.faces)
+            print(f"  rescanned {ch.title or f'{ch.start / 60:.0f} min'}: {before} -> {ch.confidence}")
+        p.unsure = []
+        p.second += time.time() - t1
+
+    def finish(self, p: Pending) -> dict:
+        """Learns the film's look, matches again, builds the spans and writes the file."""
+        scan, refs, people, chapters, base, probe = p.scan, p.refs, p.people, p.chapters, p.base, p.probe
+        first, second, clock, dest, src, key = p.first, p.second, p.clock, p.dest, p.src, p.key
+
+        # The surest faces from this title become more photos of each actor (their look in
+        # this film: age, makeup, lighting), then everything is matched again.
+        boot = []
+        for i, r in enumerate(refs):
+            sure = sorted((f for fs in scan.faces.values() for f in fs if f.person == i and f.conf >= 0.75), key=lambda f: -f.conf)[:30]
+            # Not for lookalikes: one twin's faces would teach the other's to match too.
+            boot.append(np.concatenate([r, np.stack([f.emb for f in sure])]) if len(sure) >= 3 and not people[i].alike else r)
+        self.match(scan.faces, boot, people)
+        for ch in chapters:
+            self.rate(ch, scan.faces)
+
+        spans = self.spans(scan.faces, len(people))
+        # How far to trust the whole file: its chapters' confidence, weighted by their faces.
+        # Liquiflux ignores a file below 0.45 and shows the cast list instead.
+        judged = [c for c in chapters if c.confidence is not None]
+        weight = sum(c.faces for c in judged)
+        quality = sum(c.confidence * c.faces for c in judged) / weight if weight else 0.0
+        # A lead with no usable photo can't be named at all, so "in this scene" would leave
+        # them out: scale by how many of the top five billed have one.
+        top = refs[:5]
+        quality = round(quality * (sum(1 for r in top if len(r)) / len(top) if top else 0), 3)
+        result = {
+            **base,
+            "animated": False,
+            "quality": quality,
+            "probe": probe.__dict__,
+            "step": self.step,
+            "width": self.width,
+            "people": [{"tag": p.tag, "id": p.id, "role": p.role, **({"alike": p.alike} if p.alike else {})} for p in people],
+            "spans": spans,
+            "chapters": [{"title": c.title, "start": round(c.start, 1), "end": round(c.end, 1), "confidence": c.confidence, "rescanned": c.rescanned, "faces": c.faces} for c in chapters],
+            "stats": {
+                "frames": len(scan.faces),
+                "faces": sum(len(fs) for fs in scan.faces.values()),
+                "matched": sum(1 for fs in scan.faces.values() for f in fs if f.conf >= 0.45),
+                "firstPassSeconds": round(first),
+                "rescanSeconds": round(second),
+                "totalSeconds": round(time.time() - clock),
+            },
+        }
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, dest)
+        self._summary(result, people)
+        if self.proof:
+            self._proof(src, scan, people, self.proof / key)
+        return result
+
+    @staticmethod
+    def _summary(r: dict, people: list[Person]):
+        s = r["stats"]
+        print(f"  {s['frames']} frames, {s['faces']} faces, {s['matched']} named; first pass {s['firstPassSeconds']}s, rescans {s['rescanSeconds']}s, total {s['totalSeconds']}s")
+        screen: dict[int, float] = {}
+        for a, b, p, c in r["spans"]:
+            if c >= NAME_AT:
+                screen[p] = screen.get(p, 0) + b - a
+        for p, secs in sorted(screen.items(), key=lambda x: -x[1])[:15]:
+            print(f"    {people[p].tag:28s} {secs / 60:6.1f} min on screen")
+        rescanned = [c for c in r["chapters"] if c["rescanned"]]
+        print(f"  chapters rescanned: {len(rescanned)}/{len(r['chapters'])}; quality {r['quality']} (Liquiflux uses it from 0.45)")
+
+    def _proof(self, src: str, scan: Scan, people: list[Person], folder: Path):
+        """A contact sheet per actor of the faces matched to them (surest first, and a few of
+        the least sure that still count), to check the scan by eye."""
+        folder.mkdir(parents=True, exist_ok=True)
+        picks: dict[float, list[Face]] = {}
+        for i in range(len(people)):
+            mine = sorted((f for fs in scan.faces.values() for f in fs if f.person == i and f.conf >= NAME_AT), key=lambda f: -f.conf)
+            for f in mine[:6] + mine[max(6, len(mine) - 4) :]:
+                picks.setdefault(f.t, []).append(f)
+        crops: dict[int, list[tuple[float, np.ndarray]]] = {}
+        for t, img in self.frames(src, sorted(picks), self.width * 2):
+            near = min(picks, key=lambda x: abs(x - t))
+            # A seek can land on the keyframe next door: a different picture, so skip it.
+            if abs(near - t) > 0.05:
+                continue
+            for f in picks[near]:
+                # Boxes are in the pixels of the frame each face was found in (a rescan's are
+                # already double size).
+                x1, y1, x2, y2 = (f.box * img.shape[1] / (f.w or self.width)).astype(int)
+                pad = int((y2 - y1) * 0.25)
+                crop = img[max(0, y1 - pad) : y2 + pad, max(0, x1 - pad) : x2 + pad]
+                if crop.size:
+                    crops.setdefault(f.person, []).append((f.conf, cv2.resize(crop, (128, 128))))
+        for p, cs in crops.items():
+            tiles = []
+            for conf, c in cs[:10]:
+                c = c.copy()
+                cv2.putText(c, f"{conf:.2f}", (4, 122), cv2.FONT_HERSHEY_SIMPLEX, 0.45, (0, 255, 255), 1)
+                tiles.append(c)
+            sheet = np.hstack(tiles + [np.zeros((128, 128, 3), np.uint8)] * (10 - len(tiles)))
+            name = re.sub(r"[^A-Za-z0-9]+", "_", people[p].tag)
+            cv2.imwrite(str(folder / f"{name}.jpg"), sheet)
+
+
+# --------------------------------------------------------------------------- command line
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(description="Liquiflux X-Ray scanner")
+    ap.add_argument("--plex", default=os.environ.get("PLEX_URL"), help="Plex server address (or PLEX_URL)")
+    ap.add_argument("--token", default=os.environ.get("PLEX_TOKEN"), help="Plex token (or PLEX_TOKEN, or a plex-token.txt next to this script)")
+    ap.add_argument("--tmdb", default=os.environ.get("TMDB_API_KEY"), help="TMDB v3 API key for extra actor photos (or TMDB_API_KEY)")
+    ap.add_argument("--out", required=True, type=Path, help="folder the timelines go to (the one Liquiflux's X-Ray server shares)")
+    ap.add_argument("--models", type=Path, default=Path(__file__).with_name("models"), help="folder with det_10g.onnx and w600k_r50.onnx")
+    ap.add_argument("--cache", type=Path, default=Path(__file__).with_name("cache"))
+    ap.add_argument("--item", action="append", default=[], help="a Plex ratingKey to scan (repeatable)")
+    ap.add_argument("--section", help="scan this Plex movie library section, newest added first")
+    ap.add_argument("--limit", type=int, default=0, help="stop after this many scanned titles")
+    ap.add_argument("--file", help="read the video from this path instead of streaming it from Plex (one --item only)")
+    ap.add_argument("--map", action="append", default=[], help="FROM=TO: read Plex's file paths from a share instead, e.g. /data/movies=\\\\NAS\\movies")
+    ap.add_argument("--step", type=float, default=2.5, help="seconds between sampled frames (default 2.5)")
+    ap.add_argument("--width", type=int, default=960, help="first-pass frame width; rescans use double (default 960)")
+    ap.add_argument("--force", action="store_true", help="scan again even if a timeline exists")
+    ap.add_argument("--proof", type=Path, help="write per-actor contact sheets of matched faces here")
+    ap.add_argument("--overrides", type=Path, default=Path(__file__).with_name("overrides.txt"), help="lines of '<ratingKey> animated' or '<ratingKey> live' for titles the animation check gets wrong")
+    ap.add_argument("--probe-only", action="store_true", help="only run the animation check and print its numbers")
+    ap.add_argument("--retrim", action="store_true", help="drop spans under the current naming cut from the files already in --out, then stop")
+    ap.add_argument("--readers", type=int, default=3, help="threads reading and decoding each film ahead of the GPU (default 3)")
+    ap.add_argument("--workers", type=int, default=1, help="first-pass worker processes; above 1, one more process works the rescan queue, and the first-pass workers join it when they run out (default 1: one film at a time)")
+    a = ap.parse_args(argv)
+    if a.retrim:
+        return _retrim(a.out)
+    saved = Path(__file__).with_name("plex-token.txt")
+    if not a.token and saved.exists():
+        a.token = saved.read_text(encoding="utf-8-sig").strip()
+    if not a.plex or not a.token:
+        ap.error("needs --plex and --token (or PLEX_URL and PLEX_TOKEN)")
+
+    plex = Plex(a.plex, a.token)
+    keys = list(a.item)
+    if a.section:
+        keys += [m["ratingKey"] for m in plex.movies(a.section)]
+
+    def source(key: str) -> str | None:
+        if a.file:
+            return a.file
+        if not a.map:
+            return None
+        path = plex.item(key)["Media"][0]["Part"][0]["file"]
+        for rule in a.map:
+            src, dst = rule.split("=", 1)
+            if path.startswith(src):
+                return dst + path[len(src) :].replace("/", "\\" if "\\" in dst else "/")
+        return None
+
+    overrides: dict[str, str] = {}
+    if a.overrides.exists():
+        for line in a.overrides.read_text(encoding="utf-8").splitlines():
+            bits = line.split("#", 1)[0].split()
+            if len(bits) >= 2 and bits[1] in ("animated", "live"):
+                overrides[bits[0]] = bits[1]
+
+    jobs = [(key, source(key), overrides.get(key)) for key in keys]
+    setup = (a.models, a.plex, a.token, a.tmdb, a.cache, a.step, a.width, a.proof, a.readers)
+    done = 0
+    if a.workers <= 1:
+        _start_worker(*setup)
+        for key, src, treat in jobs:
+            done += _report(a, key, _scan(key, src, a.out, a.force, treat, a.probe_only))
+            if a.limit and done >= a.limit:
+                break
+    else:
+        done = _parallel(a, jobs, setup)
+    print(f"scanned {done}")
+    if a.workers > 1:
+        # Nothing left to wait for; don't let a stuck queue thread keep the process alive.
+        sys.stdout.flush()
+        os._exit(0)
+
+
+def _retrim(out: Path) -> int:
+    """Files written before the naming cut went up keep spans Liquiflux would now show; this
+    drops them in place."""
+    changed = 0
+    uncovered = []
+    for f in sorted(out.glob("*.json")):
+        try:
+            d = json.loads(f.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        spans = d.get("spans") or []
+        # Written before cover(): its chapters may leave much of the film unrated, so its
+        # quality is off. Those need a fresh scan (the per-frame faces aren't kept).
+        chs = d.get("chapters") or []
+        if spans and chs and not d.get("animated") and not d.get("skipped"):
+            end = max([c.get("end", 0) for c in chs] + [s[1] for s in spans if len(s) >= 2])
+            covered, at = 0.0, 0.0
+            for a, b in sorted((c["start"], c["end"]) for c in chs):
+                covered += max(0.0, b - max(a, at))
+                at = max(at, b)
+            gaps = end - covered
+            if gaps > 0.2 * end:
+                uncovered.append(d.get("ratingKey", f.stem))
+                print(f"{d.get('title', f.stem)}: chapters leave {gaps / 60:.0f} of {end / 60:.0f} min unrated (quality {d.get('quality')}); needs a fresh scan")
+        keep = [s for s in spans if len(s) >= 4 and s[3] >= NAME_AT]
+        if len(keep) == len(spans):
+            continue
+        d["spans"] = keep
+        tmp = f.with_suffix(".tmp")
+        tmp.write_text(json.dumps(d, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, f)
+        changed += 1
+        print(f"{d.get('title', f.stem)}: {len(spans) - len(keep)} of {len(spans)} spans dropped")
+    print(f"retrimmed {changed} files (spans under {NAME_AT})")
+    if uncovered:
+        (out / "uncovered.txt").write_text("".join(f"{k}\n" for k in uncovered), encoding="utf-8")
+        print(f"{len(uncovered)} files need a fresh scan for chapter coverage; their keys are in {out / 'uncovered.txt'}")
+    return 0
+
+
+_SC: Scanner | None = None
+
+
+def _parallel(a, jobs, setup) -> int:
+    """[a.workers] processes take titles off the first-pass queue. A chapter that comes out
+    unsure sends its title to the rescan queue, which one more process works on from the
+    start; first-pass workers join it once every title is handed out. Each title's file is
+    written when its rescans are done (or straight away if it needs none).
+
+    Titles are handed out a few at a time, so at --limit no more are started and the ones
+    already under way are finished, not thrown away."""
+    import multiprocessing as mp
+
+    ctx = mp.get_context("spawn")
+    firsts, rescans, results = ctx.Queue(), ctx.Queue(), ctx.Queue()
+    left = ctx.Value("i", len(jobs))  # titles not finished yet; workers stop at 0
+    more = ctx.Value("b", 1)  # whether more titles may still be handed out
+    roles = ["first"] * a.workers + ["rescan"]
+    procs = [ctx.Process(target=_worker, args=(f"[{'r' if role == 'rescan' else i + 1}] ", role, setup, a.out, a.force, a.probe_only, firsts, rescans, results, left, more), daemon=True) for i, role in enumerate(roles)]
+    pending = list(jobs)
+
+    def feed(n):
+        for _ in range(n):
+            if pending:
+                firsts.put(pending.pop(0))
+        if not pending:
+            more.value = 0
+
+    def stop_feeding():
+        # The titles never handed out don't count as left to do.
+        with left.get_lock():
+            left.value -= len(pending)
+        pending.clear()
+        more.value = 0
+
+    feed(a.workers + 1)
+    for p in procs:
+        p.start()
+    done = 0
+    try:
+        while True:
+            with left.get_lock():
+                if left.value <= 0:
+                    break
+            try:
+                key, r = results.get(timeout=5)
+            except queue.Empty:
+                if not any(p.is_alive() for p in procs):
+                    print("all workers stopped early")
+                    break
+                continue
+            done += _report(a, key, r)
+            if a.limit and done >= a.limit:
+                if pending:
+                    print(f"limit of {a.limit} reached: finishing the titles under way")
+                stop_feeding()
+            else:
+                feed(1)
+    finally:
+        for p in procs:
+            p.join(timeout=10)
+            if p.is_alive():
+                p.terminate()
+        # Don't wait at exit for queue items nobody will read.
+        for q in (firsts, rescans, results):
+            q.cancel_join_thread()
+    return done
+
+
+def _worker(tag, role, setup, out, force, probe_only, firsts, rescans, results, left, more):
+    _start_worker(*setup, tag=tag)
+
+    def finished(key, r):
+        results.put((key, r))
+        with left.get_lock():
+            left.value -= 1
+
+    while True:
+        with left.get_lock():
+            if left.value <= 0:
+                return
+        if role == "first":
+            try:
+                key, src, treat = firsts.get(timeout=1)
+            except queue.Empty:
+                if not more.value:
+                    role = "rescan"  # first passes all handed out: help with the rescans
+                    print("first passes done; helping with rescans")
+                continue
+            try:
+                p = _SC.first_pass(key, src, out, force, treat, probe_only)
+                if isinstance(p, Pending) and p.unsure:
+                    rescans.put(p)
+                else:
+                    finished(key, _SC.finish(p) if isinstance(p, Pending) else p)
+            except Exception as e:  # noqa: BLE001 - one bad file shouldn't stop the run
+                finished(key, {"error": redact(e)})
+            continue
+        try:
+            p = rescans.get(timeout=2)
+        except queue.Empty:
+            continue
+        try:
+            _SC.rescan(p)
+            finished(p.key, _SC.finish(p))
+        except Exception as e:  # noqa: BLE001
+            finished(p.key, {"error": redact(e)})
+
+
+class _Prefixed:
+    """Puts a worker's tag in front of each line it prints."""
+
+    def __init__(self, out, tag: str):
+        self.out, self.tag, self.fresh = out, tag, True
+
+    def write(self, text: str):
+        for part in text.splitlines(keepends=True):
+            self.out.write((self.tag if self.fresh else "") + part)
+            self.fresh = part.endswith("\n")
+
+    def flush(self):
+        self.out.flush()
+
+
+def _start_worker(models, plex_url, token, tmdb, cache, step, width, proof, readers, tag: str = ""):
+    global _SC
+    if tag:
+        sys.stdout = _Prefixed(sys.stdout, tag)
+    _SC = Scanner(models, Plex(plex_url, token), Tmdb(tmdb), cache, step, width, proof, readers)
+    print(f"onnxruntime providers: {_SC.det.s.get_providers()} {_SC.det.s.get_provider_options().get('DmlExecutionProvider', '')}")
+
+
+def _scan(key, src, out, force, treat, probe_only):
+    """One title in this process; a failure is returned, not raised, so a library run goes on."""
+    try:
+        return _SC.scan(key, src, out, force, treat, probe_only)
+    except KeyboardInterrupt:
+        raise
+    except Exception as e:  # noqa: BLE001
+        return {"error": redact(e)}
+
+
+def _report(a, key, r) -> int:
+    if r and "error" in r:
+        print(f"{key}: failed: {redact(r['error'])}")
+        return 0
+    if a.probe_only and r:
+        print(json.dumps({"ratingKey": key, "title": r["title"], **r["probe"]}))
+    return 1 if r else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

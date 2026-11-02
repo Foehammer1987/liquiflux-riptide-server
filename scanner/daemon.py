@@ -97,9 +97,12 @@ def gpu_check() -> str:
         p = subprocess.run([sys.executable, "-I", "-c", code], capture_output=True, text=True, timeout=180)
     except subprocess.TimeoutExpired:
         return "CPU (GPU check timed out)"
-    out = (p.stdout + p.stderr).strip().splitlines()
-    last = out[-1] if out else ""
-    if p.returncode == 0 and last.startswith("ok CUDAExecutionProvider"):
+    # onnxruntime prints harmless warnings on stderr (e.g. a few shape nodes left on the CPU),
+    # so judge by our own stdout line, not by whatever was printed last.
+    out = (p.stdout + "\n" + p.stderr).strip().splitlines()
+    ok = [l for l in p.stdout.splitlines() if l.startswith("ok ")]
+    last = (p.stdout.strip().splitlines() or out or [""])[-1]
+    if p.returncode == 0 and ok and ok[-1].startswith("ok CUDAExecutionProvider"):
         try:
             name = subprocess.run(["nvidia-smi", "--query-gpu=name", "--format=csv,noheader"], capture_output=True, text=True, timeout=20).stdout.strip().splitlines()[0]
         except (OSError, IndexError, subprocess.TimeoutExpired):
@@ -121,7 +124,7 @@ def model_hashes() -> dict:
     return out
 
 
-VERSION = "0.9.44"
+VERSION = "0.9.45"
 
 
 class Service:

@@ -10,7 +10,7 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Foehammer1987/liquiflux-xray-server/issues</Support>
   <Project>https://github.com/Foehammer1987/liquiflux-xray-server</Project>
-  <Overview>Liquiflux X-Ray scanner: finds movies Plex adds, works out which cast members are on screen when (face matching against each film's own Plex cast list) on your NVIDIA GPU, and writes timelines for liquiflux-xray-api. Also imports .xrpack packs. Has no ports: it is kept apart from the internet-facing API on purpose, so a bug there can never reach your Plex token. Needs the Nvidia Driver plugin (falls back to the CPU, slowly, without it). Holds your Plex token (masked field, or a secret file for extra privacy); the API never sees it. First pull is about 3 GB.</Overview>
+  <Overview>Liquiflux X-Ray scanner: finds movies Plex adds, works out which cast members are on screen when (face matching against each film's own Plex cast list) on your NVIDIA GPU, and writes timelines for liquiflux-xray-api. Also imports .xrpack packs. Has no ports: it is kept apart from the internet-facing API on purpose, so a bug there can never reach your Plex token. Needs the Nvidia Driver plugin (falls back to the CPU, slowly, without it). Holds your Plex token as a read-only secret file made by unraid-setup.sh, never as a variable. First pull is about 3 GB.</Overview>
   <Category>MediaServer:Video Tools:Utilities</Category>
   <WebUI/>
   <TemplateURL>https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-scanner.xml</TemplateURL>
@@ -21,10 +21,9 @@
   <DateInstalled/>
   <DonateText/>
   <DonateLink/>
-  <Requires>Nvidia Driver plugin (no NVIDIA GPU: remove --runtime=nvidia from Extra Parameters). Install liquiflux-xray-api as well.</Requires>
+  <Requires>Nvidia Driver plugin. Run unraid-setup.sh from the repository once before installing: it creates the folders and the Plex token file (without it Docker makes the token path a folder). No NVIDIA GPU: remove --runtime=nvidia from Extra Parameters.</Requires>
   <Config Name="Plex URL" Target="PLEX_URL" Default="" Mode="" Description="Your Plex server on the LAN, e.g. 192.168.1.10:32400 (http:// is added if you leave it out; use https:// if your Plex needs it)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
-  <Config Name="Plex token" Target="PLEX_TOKEN" Default="" Mode="" Description="Your Plex token (Plex Web: a movie, Get Info, View XML, X-Plex-Token= in the address). Only this container gets it. More private: leave empty and use Plex token file instead (README)." Type="Variable" Display="always" Required="false" Mask="true"></Config>
-  <Config Name="Plex token file" Target="/run/secrets/plex_token" Default="" Mode="ro" Description="Optional, more private than the field above: the file unraid-setup.sh writes, e.g. /mnt/user/appdata/liquiflux-xray/secrets/plex_token. Run the script first; it wins over the field." Type="Path" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Plex token file" Target="/run/secrets/plex_token" Default="/mnt/user/appdata/liquiflux-xray/secrets/plex_token" Mode="ro" Description="The file unraid-setup.sh writes. Must exist before the container starts." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/liquiflux-xray/secrets/plex_token</Config>
   <Config Name="Movies" Target="/media/movies" Default="/mnt/user/movies" Mode="ro" Description="Your movies share, read-only. More than one movies folder? Use Movies 2 and Movies 3 too (or Add another Path, to /media/movies4 and so on), and add each to Path map." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/movies</Config>
   <Config Name="Movies 2" Target="/media/movies2" Default="" Mode="ro" Description="Optional second movies folder, read-only. Add it to Path map as [path Plex uses]=/media/movies2. Leave empty if you have one." Type="Path" Display="always" Required="false" Mask="false"></Config>
   <Config Name="Movies 3" Target="/media/movies3" Default="" Mode="ro" Description="Optional third movies folder, read-only. Add it to Path map as [path Plex uses]=/media/movies3. Leave empty if you don't need it." Type="Path" Display="always" Required="false" Mask="false"></Config>

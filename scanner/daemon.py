@@ -118,7 +118,7 @@ def model_hashes() -> dict:
     return out
 
 
-VERSION = "0.9.43"
+VERSION = "0.9.42"
 
 
 class Service:
@@ -127,25 +127,14 @@ class Service:
         self.plex_url = os.environ.get("PLEX_URL", "").strip().rstrip("/")
         if self.plex_url and "://" not in self.plex_url:
             self.plex_url = "http://" + self.plex_url  # "192.168.1.10:32400" is what people type
-        # The token file (made by unraid-setup.sh) wins; the PLEX_TOKEN variable (the template's
-        # masked "Plex token" field) is the easy fallback. Either way it is only kept in memory and
-        # handed to the scan process; it is never logged.
         token = secret("plex_token", "PLEX_TOKEN_FILE")
-        env_token = "".join(os.environ.pop("PLEX_TOKEN", "").split())
-        if not token and env_token:
-            if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", env_token):
-                env_token = ""
-                log("the Plex token field doesn't look like a Plex token (letters, digits, - and _ only); ignored")
-            token = env_token
-            if token:
-                log("Plex token: from the template field (stored in the container's settings)")
-        elif token:
-            log("Plex token: from the secret file")
         problem = ""
         if not self.plex_url.startswith(("http://", "https://")):
             problem = "PLEX_URL isn't set (your Plex server, e.g. http://192.168.1.10:32400)"
         elif not token:
-            problem = "no Plex token: fill in the template's Plex token field (or run unraid-setup.sh for a secret file), then restart this container"
+            tp = Path(os.environ.get("PLEX_TOKEN_FILE", "/run/secrets/plex_token"))
+            problem = (f"{tp} is a folder, not the token file: Docker made it because the file didn't exist. Run unraid-setup.sh, then restart this container"
+                       if tp.is_dir() else f"no Plex token in {tp}: run unraid-setup.sh (it stores the token there), then restart this container")
         if problem:
             log("can't start:", problem)
             sleep(300)  # don't restart-loop so fast that the log can't be read

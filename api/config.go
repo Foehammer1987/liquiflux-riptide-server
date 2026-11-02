@@ -11,7 +11,7 @@ import (
 )
 
 // Version is the X-Ray server's version (it ships with the Liquiflux app of the same number).
-const Version = "0.9.43"
+const Version = "0.9.42"
 
 // Config comes only from the environment, so nothing secret is ever baked into the image.
 type Config struct {

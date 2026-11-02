@@ -3,8 +3,17 @@
 Shares X-Ray timelines ("who's on screen right now") with the
 Liquiflux Plex client, at home and through your Cloudflare Tunnel, to anyone who signs in
 with a Plex account that can use your Plex server. It also scans movies Plex adds, on your
-NVIDIA GPU, and imports packs made with X-Ray Desktop. Built for Unraid; runs on any Docker
+NVIDIA GPU, and imports packs made with [X-Ray Desktop](https://github.com/Foehammer1987/Liquiflux-xray-ML-PC). Built for Unraid; runs on any Docker
 host.
+
+> **Got a big library? Scan it on your PC first.** The server's scanner is made to keep up
+> with the movies you add. A first scan of a whole library on a typical server GPU (or on
+> the CPU) can take days to weeks; a recent gaming PC is many times faster. The recommended way to bulk
+> process a library, unless your server has a powerful GPU, is
+> **[X-Ray Desktop](https://github.com/Foehammer1987/Liquiflux-xray-ML-PC)**: a Windows app that scans your Plex
+> movies on any NVIDIA, AMD or Intel graphics card and sends the results here as a pack.
+> This server waits for you on first start (step 5 below), so import the pack before it
+> starts scanning; from then on it only scans what's new.
 
 ```
  Liquiflux (TV, phone, PC)                         Unraid / Docker host
@@ -92,7 +101,8 @@ Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<com
 5. Open `http://<unraid-ip>:8089` (also the scanner's WebUI link) and sign in with Plex as
    the owner. The scanner is **waiting for you**: it scans nothing until you either upload a
    pack (*Import a pack*; the films the pack doesn't cover are then scanned) or press
-   *Start scanning*. *Scan settings* there set films at once, decode threads, films per round,
+   *Start scanning*. For a big library, make that pack with [X-Ray Desktop](https://github.com/Foehammer1987/Liquiflux-xray-ML-PC) on
+   your PC first (see the note at the top); it can also *Send* it straight to this address. *Scan settings* there set films at once, decode threads, films per round,
    how often to look for new films, and the hours scans may run; *Pause scanning* stops after
    the films in progress.
 
@@ -215,7 +225,10 @@ are imported within a minute.
 
 ## Packs from X-Ray Desktop
 
-Upload on the web page (LAN, signed in as the owner), or drop the `.xrpack` in
+[X-Ray Desktop](https://github.com/Foehammer1987/Liquiflux-xray-ML-PC) is the fast way to scan a whole library: it runs the same
+scanner on your PC's graphics card (NVIDIA, AMD or Intel, through DirectML) and its
+*Send* button uploads the pack to `http://<server-ip>:8089` for you. Otherwise:
+upload on the web page (LAN, signed in as the owner), or drop the `.xrpack` in
 `appdata/liquiflux-xray/import/`. Results: `import/done/<name>.result.json` or
 `import/failed/...`. A pack must be made for this Plex server, by the same scanner version;
 a timeline replaces the server's only when it's newer. Name a pack `*.replace.xrpack` to

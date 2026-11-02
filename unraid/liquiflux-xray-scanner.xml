@@ -10,9 +10,9 @@
   <Privileged>false</Privileged>
   <Support>https://github.com/Foehammer1987/liquiflux-xray-server/issues</Support>
   <Project>https://github.com/Foehammer1987/liquiflux-xray-server</Project>
-  <Overview>Liquiflux X-Ray scanner: finds movies Plex adds, works out which cast members are on screen when (face matching against each film's own Plex cast list) on your NVIDIA GPU, and writes timelines for liquiflux-xray-api. Also imports .xrpack packs. Has no ports: it is kept apart from the internet-facing API on purpose, so a bug there can never reach your Plex token. Needs the Nvidia Driver plugin (falls back to the CPU, slowly, without it). Signs in to Plex with a plex.tv/link code shown in its log on first start (owner account only); the token is kept in a file only this container can read, never in its settings or logs. First pull is about 3 GB.</Overview>
+  <Overview>Liquiflux X-Ray scanner (its WebUI link opens the status page served by liquiflux-xray-api on port 8089; the scanner itself has no ports, on purpose): finds movies Plex adds, works out which cast members are on screen when (face matching against each film's own Plex cast list) on your NVIDIA GPU, and writes timelines for liquiflux-xray-api. Also imports .xrpack packs. Has no ports: it is kept apart from the internet-facing API on purpose, so a bug there can never reach your Plex token. Needs the Nvidia Driver plugin (falls back to the CPU, slowly, without it). Signs in to Plex with a plex.tv/link code shown in its log on first start (owner account only); the token is kept in a file only this container can read, never in its settings or logs. First pull is about 3 GB.</Overview>
   <Category>MediaServer:Video Tools:Utilities</Category>
-  <WebUI/>
+  <WebUI>http://[IP]:8089/</WebUI>
   <TemplateURL>https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-scanner.xml</TemplateURL>
   <Icon>https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/images/liquiflux-xray.png</Icon>
   <ExtraParams>--restart=unless-stopped --runtime=nvidia --user 99:100 --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=512 --memory=8g --cpus=8 --tmpfs /tmp:size=512m,mode=1777,noexec,nosuid,nodev</ExtraParams>

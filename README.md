@@ -56,20 +56,8 @@ Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<com
 
 ## Install on Unraid (templates)
 
-1. **Make the folders and store your Plex token.** In the Unraid terminal:
-
-   ```bash
-   curl -fsSLo /tmp/xray-setup.sh https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid-setup.sh
-   less /tmp/xray-setup.sh                      # read it first
-   bash /tmp/xray-setup.sh /mnt/user/appdata/liquiflux-xray
-   ```
-
-   It asks for the Plex token (typing is hidden). Find it in Plex Web: any movie > Get Info >
-   View XML, `X-Plex-Token=` in the address. It's stored in
-   `appdata/liquiflux-xray/secrets/plex_token`, readable only by the scanner's user, in a
-   folder only root can open. It never goes into an image, a template or an environment
-   variable. Do this **before** installing the containers: otherwise Docker creates the token
-   path as an empty folder, owned by root.
+1. Nothing to prepare: Unraid creates the appdata folders, and the scanner signs in to Plex
+   itself (step 3).
 
 2. **Add the templates.** Download them to Unraid's template folder (not `templates-user`,
    where Unraid keeps your saved settings: a copy there makes *Edit* open blank fields):
@@ -90,7 +78,13 @@ Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<com
 3. **liquiflux-xray-scanner:** set *Plex URL* (e.g. `192.168.1.10:32400`; `http://` is optional), *Movies*
    (your movies share; *Movies 2* and *Movies 3* for more folders) and *Path map* (`<the path Plex uses>=/media/movies`; check a movie in
    Plex: Get Info > View XML > `Part file="..."`). Apply. The first pull is about 3 GB.
-   Its log should say `GPU: CUDA (<your GPU>)`. If it says `CPU`, see Troubleshooting.
+   **Link it to Plex:** open the scanner's log (Docker tab > its icon > Logs). It shows
+   `go to https://plex.tv/link ... and enter ABCD`. Open plex.tv/link signed in as the
+   **owner** of the Plex server and enter the code. The scanner checks the account owns this
+   server, then saves its token in `appdata/liquiflux-xray/config/plex_token`, readable only
+   by the scanner's user. The token never goes into the template, the container's settings,
+   or the log. (To link again later, delete that file and restart the scanner.)
+   Its log then says `GPU: CUDA (<your GPU>)`. If it says `CPU`, see Troubleshooting.
    No NVIDIA GPU: remove `--runtime=nvidia` from Extra Parameters.
 
 4. **liquiflux-xray-api:** set *Plex URL*. Leave *Allowed users* empty. Apply.
@@ -111,6 +105,17 @@ templates, do the same once in the terminal, then pick the network in each templ
 ```bash
 docker network create liquiflux-xray-api
 docker network create liquiflux-xray-scanner
+```
+
+**Optional: a secret file instead of plex.tv/link.** For a token kept in a folder only root
+can open, with tighter folder permissions than Unraid's default, run the setup script
+before adding the scanner, then set the scanner's *Plex token file* (advanced view) to
+`/mnt/user/appdata/liquiflux-xray/secrets/plex_token`:
+
+```bash
+curl -fsSLo /tmp/xray-setup.sh https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid-setup.sh
+less /tmp/xray-setup.sh                      # read it first
+bash /tmp/xray-setup.sh /mnt/user/appdata/liquiflux-xray
 ```
 
 **Updating or reinstalling.** Unraid only pulls an image it doesn't have yet, so removing
@@ -226,9 +231,9 @@ replace regardless.
   that the Nvidia Driver plugin is installed and Docker restarted after it, and that the
   scanner runs with `--runtime=nvidia`. GTX 10-series cards need this image's CUDA 12 build;
   never "upgrade" onnxruntime-gpu past 1.26 or cuDNN past 9.10 (they dropped Pascal).
-- **Scanner log says it needs the plex_token secret**: the token file is missing or empty,
-  or Docker made a folder in its place. Run the setup script again (it removes an empty
-  folder there) and restart the container.
+- **Scanner keeps showing a plex.tv/link code**: enter it at plex.tv/link while signed in
+  as the Plex server's owner. Another account is refused (the log says so) and a new code
+  appears. Codes are replaced every 14 minutes.
 - **Liquiflux says "Saved, but X-Ray: ..."**: the message is the server's reason. "no access
   to this server" means that Plex account isn't shared on this server.
 - **The api log warns "Plex accepts requests from this container without a valid token"**:

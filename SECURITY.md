@@ -7,7 +7,7 @@ the file that implements it, and section 5 has commands that test it on the runn
 
 | Asset | Where | If stolen |
 |---|---|---|
-| Owner's Plex token | scanner container only, Docker secret file | full control of the Plex account |
+| Owner's Plex token | scanner container only: `config/plex_token` (0600, from plex.tv/link) or a root-only secret file | full control of the Plex account |
 | Users' Plex tokens | in transit to `POST /api/v1/auth/plex`, then forgotten | their Plex account |
 | X-Ray sessions | Liquiflux memory / browser cookie | read timelines for 2 h |
 | Timelines | appdata | who's on screen when in your movies (low value) |
@@ -34,7 +34,12 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
   mobile.events.data.microsoft.com and is only stopped by that variable. The pinned 1.26.0 has no such
   client (no OneCollector / events.data.microsoft.com strings in its libraries, checked 2026-11-01); the
   variable is there in case the pin ever moves.
-- The scanner only needs your Plex server (and api.themoviedb.org if you give it a TMDB key). If your
+- The scanner gets its Plex token through plex.tv/link (a PIN shown in its log): it accepts the
+  token only if that account owns the server at `PLEX_URL` (plex.tv resources, `owned`, matching
+  `/identity`), writes it 0600 to `config/` (made 0700), and never logs it. It's never in an
+  environment variable or the container's settings. If Plex later refuses it (401), the file is
+  deleted and a new code is shown. The setup script's secret file, if given, wins.
+- The scanner only needs your Plex server and plex.tv (and api.themoviedb.org if you give it a TMDB key). If your
   router or Unraid firewall can do per-host rules, block the scanner container's other internet egress.
 
 **Supply chain**

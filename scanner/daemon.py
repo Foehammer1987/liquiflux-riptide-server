@@ -30,6 +30,9 @@ IMPORT = DATA / "import"
 STATUS = DATA / "status" / "status.json"
 STATE = DATA / "status" / "state.json"
 OVERRIDES = DATA / "config" / "overrides.txt"
+LINKED_TOKEN = DATA / "config" / "plex_token"
+CLIENT_ID = DATA / "config" / "client_id"
+PLEX_TV = "https://plex.tv"
 MODELS = Path(os.environ.get("XRAY_MODELS", "/models"))
 
 stopping = False
@@ -118,7 +121,7 @@ def model_hashes() -> dict:
     return out
 
 
-VERSION = "0.9.42"
+VERSION = "0.9.44"
 
 
 class Service:
@@ -127,20 +130,13 @@ class Service:
         self.plex_url = os.environ.get("PLEX_URL", "").strip().rstrip("/")
         if self.plex_url and "://" not in self.plex_url:
             self.plex_url = "http://" + self.plex_url  # "192.168.1.10:32400" is what people type
-        token = secret("plex_token", "PLEX_TOKEN_FILE")
-        problem = ""
         if not self.plex_url.startswith(("http://", "https://")):
-            problem = "PLEX_URL isn't set (your Plex server, e.g. http://192.168.1.10:32400)"
-        elif not token:
-            tp = Path(os.environ.get("PLEX_TOKEN_FILE", "/run/secrets/plex_token"))
-            problem = (f"{tp} is a folder, not the token file: Docker made it because the file didn't exist. Run unraid-setup.sh, then restart this container"
-                       if tp.is_dir() else f"no Plex token in {tp}: run unraid-setup.sh (it stores the token there), then restart this container")
-        if problem:
-            log("can't start:", problem)
+            log("can't start: PLEX_URL isn't set (your Plex server, e.g. http://192.168.1.10:32400)")
             sleep(300)  # don't restart-loop so fast that the log can't be read
             sys.exit(2)
-        self.plex = Plex(self.plex_url, token)
-        self.token = token
+        self.token = ""
+        self.linked = False
+        self.plex = Plex(self.plex_url, "")
         self.tmdb = secret("tmdb_key", "TMDB_KEY_FILE")
         self.interval = env_int("XRAY_INTERVAL_MIN", 30, 5, 1440) * 60
         self.batch = env_int("XRAY_BATCH", 20, 1, 500)
@@ -167,9 +163,100 @@ class Service:
         write_json(STATUS, self.status)
         write_json(STATE, self.state)
 
+    # ---- Plex token ----
+    def _plex_tv(self, method: str, path: str, token: str = "", **kw):
+        h = {"Accept": "application/json", "X-Plex-Product": "Liquiflux X-Ray scanner", "X-Plex-Version": VERSION,
+             "X-Plex-Client-Identifier": self.client_id, "X-Plex-Device-Name": "Liquiflux X-Ray scanner"}
+        if token:
+            h["X-Plex-Token"] = token
+        r = requests.request(method, PLEX_TV + path, headers=h, timeout=15, allow_redirects=False, **kw)
+        r.raise_for_status()
+        return r.json()
+
+    def _owns_server(self, token: str) -> bool:
+        """The linked account must own the Plex server at PLEX_URL, or its token is refused."""
+        mid = requests.get(self.plex_url + "/identity", headers={"Accept": "application/json"}, timeout=15, allow_redirects=False).json()["MediaContainer"]["machineIdentifier"]
+        for r in self._plex_tv("GET", "/api/v2/resources", token, params={"includeHttps": 1}):
+            if r.get("clientIdentifier") == mid and "server" in (r.get("provides") or "") and r.get("owned"):
+                return True
+        return False
+
+    def get_token(self) -> str:
+        """1. a secret file (unraid-setup.sh), 2. a token linked earlier, 3. link now: show a
+        plex.tv/link code in the log and status page and wait for the owner to enter it. The
+        token is only ever written to files readable by this container's user, never logged."""
+        token = secret("plex_token", "PLEX_TOKEN_FILE")
+        if token:
+            log("Plex token: secret file")
+            return token
+        try:
+            token = LINKED_TOKEN.read_text(encoding="utf-8").strip()
+        except OSError:
+            token = ""
+        if token:
+            log("Plex token: linked through plex.tv/link (delete config/plex_token to link again)")
+            self.linked = True
+            return token
+        try:
+            self.client_id = CLIENT_ID.read_text(encoding="utf-8").strip()
+        except OSError:
+            self.client_id = ""
+        if not re.fullmatch(r"[0-9a-f]{32}", self.client_id):
+            self.client_id = os.urandom(16).hex()
+            CLIENT_ID.write_text(self.client_id, encoding="utf-8")
+        while not stopping:
+            try:
+                pin = self._plex_tv("POST", "/api/v2/pins")
+                code, pid = pin["code"], pin["id"]
+            except Exception as e:  # noqa: BLE001
+                log("can't reach plex.tv to link:", str(e)[:200])
+                sleep(60)
+                continue
+            msg = f"Link this scanner to Plex: go to https://plex.tv/link (signed in as the server owner) and enter {code}"
+            log(msg)
+            self.status.update(state="waiting for Plex link", message=msg)
+            self.save()
+            end = time.time() + 14 * 60  # codes expire after 15 minutes; get a fresh one before that
+            while not stopping and time.time() < end:
+                sleep(5)
+                try:
+                    tok = (self._plex_tv("GET", f"/api/v2/pins/{pid}").get("authToken") or "").strip()
+                except Exception:  # noqa: BLE001
+                    continue
+                if not tok:
+                    continue
+                if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", tok):
+                    log("plex.tv sent something that isn't a token; ignored")
+                    break
+                try:
+                    owner = self._owns_server(tok)
+                except Exception as e:  # noqa: BLE001
+                    log("couldn't check the linked account owns this server:", str(e).replace(tok, "[token]")[:200])
+                    break
+                if not owner:
+                    log("that Plex account doesn't own the server at PLEX_URL; link with the owner account")
+                    break
+                tmp = LINKED_TOKEN.with_name("plex_token.tmp")
+                fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8") as f:
+                    f.write(tok)
+                os.replace(tmp, LINKED_TOKEN)
+                self.linked = True
+                log("linked to Plex; token saved in config/plex_token (readable only by this container's user)")
+                self.status.update(state="starting", message="")
+                self.save()
+                return tok
+        sys.exit(0)
+
     def setup(self) -> None:
         for d in (TIMELINES, CACHE / "people", IMPORT / "done", IMPORT / "failed", IMPORT / "work", STATUS.parent, OVERRIDES.parent):
             d.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(OVERRIDES.parent, 0o700)  # config/ may hold the linked token
+        except OSError:
+            pass
+        self.token = self.get_token()
+        self.plex = Plex(self.plex_url, self.token)
         if not OVERRIDES.exists():
             shutil.copyfile(APP / "overrides.txt", OVERRIDES)
         # A pack whose import was cut short (restart) goes back in the queue.
@@ -319,6 +406,10 @@ class Service:
                 waiting = len([k for k in lib if not (TIMELINES / f"{k}.json").exists()])
                 self.status.update(state="idle", queue=waiting, movies=len(lib), message="")
             except Exception as e:  # noqa: BLE001 - keep the service alive; say what happened
+                if self.linked and isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code == 401:
+                    log("Plex no longer accepts the linked token (device removed in Plex?); linking again")
+                    LINKED_TOKEN.unlink(missing_ok=True)
+                    sys.exit(1)  # the container restarts and shows a new plex.tv/link code
                 msg = self.plex.redact(f"{type(e).__name__}: {e}")[:300]
                 log("cycle failed:", msg)
                 self.status.update(state="error", message=msg)

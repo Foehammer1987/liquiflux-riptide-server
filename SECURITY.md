@@ -7,7 +7,7 @@ the file that implements it, and section 5 has commands that test it on the runn
 
 | Asset | Where | If stolen |
 |---|---|---|
-| Owner's Plex token | scanner container only, Docker secret file | full control of the Plex account |
+| Owner's Plex token | scanner container only: a secret file (setup script) or the template's masked field | full control of the Plex account |
 | Users' Plex tokens | in transit to `POST /api/v1/auth/plex`, then forgotten | their Plex account |
 | X-Ray sessions | Liquiflux memory / browser cookie | read timelines for 2 h |
 | Timelines | appdata | who's on screen when in your movies (low value) |
@@ -128,6 +128,12 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
 
 ## 3. Accepted risks
 
+- With the Unraid template's *Plex token* field (the easy route), the token is stored in the
+  scanner's container settings, readable by anyone who can run `docker inspect` on the host
+  (i.e. root). The scanner removes it from its own environment at start and never logs it.
+  The secret-file route (setup script + *Plex token file*) avoids this. Folders Unraid
+  creates for the templates are 0777 nobody:users; the setup script makes them 0750.
+
 - Anyone your Plex server is shared with can read any title's timeline by ratingKey,
   including titles in libraries not shared with them (cast and times only). Use
   `XRAY_ALLOWED_USERS` / `XRAY_OWNER_ONLY` if that matters. The allow list matches the
@@ -169,7 +175,7 @@ for c in liquiflux-xray-api liquiflux-xray-scanner; do
   docker inspect -f '{{.Name}} user={{.Config.User}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}} sec={{.HostConfig.SecurityOpt}} priv={{.HostConfig.Privileged}} ports={{.HostConfig.PortBindings}}' $c
 done
 docker exec liquiflux-xray-api sh -c id      # fails: there is no shell
-docker inspect -f '{{.Config.Env}}' liquiflux-xray-scanner | grep -ci token   # 0: no token in env
+docker inspect -f '{{.Config.Env}}' liquiflux-xray-scanner | grep -ci token   # 0 with the secret file; 1 (PLEX_TOKEN) with the template field
 
 # Vulnerability scans of both images (Trivy, by Aqua Security)
 docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --scanners vuln,secret ghcr.io/foehammer1987/liquiflux-xray-api:latest

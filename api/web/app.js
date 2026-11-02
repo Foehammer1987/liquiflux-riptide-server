@@ -36,12 +36,55 @@
       if (sc.lastScanned) text(dl, 'Last scanned', sc.lastScanned);
       if (sc.queue !== undefined) text(dl, 'Waiting to scan', String(sc.queue));
       if (sc.message) text(dl, 'Note', sc.message);
+      showSettings(sc.settings);
       show('owner', true);
     } catch (e) {
       // 404 here: we're on the public port, which has no admin pages.
       show('owner', false);
     }
   }
+
+  let current = null;
+  const pad = (n) => String(n).padStart(2, '0');
+  function showSettings(st) {
+    if (!st) { show('scan-toggle', false); show('scan-settings', false); return; }
+    current = st;
+    show('scan-toggle', true); show('scan-settings', true);
+    $('scan-toggle').textContent = st.scanning ? 'Pause scanning' : 'Start scanning';
+    $('scan-note').textContent = st.scanning
+      ? 'New and unscanned films are scanned automatically.'
+      : 'Waiting for you: upload a pack below, or start scanning your library.';
+    if (document.activeElement && $('settings-form').contains(document.activeElement)) return;
+    $('set-workers').value = st.workers; $('set-readers').value = st.readers;
+    $('set-batch').value = st.batch; $('set-interval').value = st.intervalMin;
+    const any = !st.hours;
+    $('set-anytime').checked = any; show('hours-row', !any);
+    const [a, b] = any ? [1, 7] : st.hours.split('-').map(Number);
+    $('set-from').value = a; $('set-to').value = b;
+  }
+  $('set-anytime').addEventListener('change', () => show('hours-row', !$('set-anytime').checked));
+
+  async function sendSettings(body, note) {
+    $('settings-state').textContent = '';
+    try {
+      await api('POST', '/api/v1/admin/settings', body);
+      $('settings-state').textContent = note;
+      setTimeout(loadStatus, 35000);
+    } catch (e) { $('settings-state').textContent = e.message; $('scan-settings').open = true; }
+  }
+  $('scan-toggle').addEventListener('click', () => {
+    if (!current) return;
+    const on = !current.scanning;
+    sendSettings({ scanning: on }, on ? 'Starting within a minute.' : 'Pausing after the films being scanned now.');
+    current.scanning = on; showSettings(current);
+  });
+  $('settings-form').addEventListener('submit', (ev) => {
+    ev.preventDefault();
+    const n = (id) => Number($(id).value);
+    const hours = $('set-anytime').checked ? '' : pad(n('set-from')) + '-' + pad(n('set-to'));
+    sendSettings({ workers: n('set-workers'), readers: n('set-readers'), batch: n('set-batch'), intervalMin: n('set-interval'), hours },
+      'Saved; the scanner applies it within a minute.');
+  });
 
   async function refresh() {
     err('');

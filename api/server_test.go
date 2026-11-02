@@ -597,3 +597,32 @@ func TestSecurityHeaders(t *testing.T) {
 		t.Error("no HSTS through the tunnel")
 	}
 }
+
+func TestSettings(t *testing.T) {
+	e := newEnv(t, nil)
+	owner, _ := e.signIn(e.lan, "ownertoken0001")
+	friend, _ := e.signIn(e.lan, "friendtoken001")
+	path := filepath.Join(e.s.cfg.ImportDir, settingsRequestFile)
+	if w := e.do(e.pub, req{method: "POST", path: "/api/v1/admin/settings", token: owner, body: `{"scanning":true}`}); w.Code != 404 && w.Code != 405 {
+		t.Fatalf("public port has settings: %d", w.Code)
+	}
+	if w := e.do(e.lan, req{method: "POST", path: "/api/v1/admin/settings", token: friend, body: `{"scanning":true}`}); w.Code != 403 {
+		t.Fatalf("non-owner: %d", w.Code)
+	}
+	for _, bad := range []string{`{"workers":9}`, `{"batch":0}`, `{"intervalMin":4}`, `{"hours":"25-01"}`, `{"hours":"1-7"}`, `{"evil":1}`, `{"workers":"2"}`} {
+		if w := e.do(e.lan, req{method: "POST", path: "/api/v1/admin/settings", token: owner, body: bad}); w.Code != 400 {
+			t.Fatalf("%s: %d", bad, w.Code)
+		}
+	}
+	if _, err := os.Stat(path); err == nil {
+		t.Fatal("rejected settings were written")
+	}
+	w := e.do(e.lan, req{method: "POST", path: "/api/v1/admin/settings", token: owner, body: `{"scanning":true,"workers":2,"hours":"01-07"}`})
+	if w.Code != 202 {
+		t.Fatalf("owner: %d %s", w.Code, w.Body)
+	}
+	b, err := os.ReadFile(path)
+	if err != nil || string(b) != `{"scanning":true,"workers":2,"hours":"01-07"}` {
+		t.Fatalf("request file: %q %v", b, err)
+	}
+}

@@ -15,3 +15,11 @@ dt { color: var(--muted); }
 dd { margin: 0; }
 .error { color: var(--err); }
 a { color: var(--accent); }
+details { margin-top: 1rem; background: var(--card); padding: .75rem 1rem; border-radius: .5rem; }
+summary { cursor: pointer; font-weight: 600; }
+form { display: grid; gap: .6rem; margin-top: .75rem; }
+label { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+input[type=number] { width: 5rem; font: inherit; padding: .3rem .4rem; border-radius: .35rem; border: 1px solid var(--muted); background: var(--bg); color: var(--fg); }
+#hours-row input { width: 4rem; }
+[hidden] { display: none !important; }
+label.check { justify-content: flex-start; gap: .5rem; }

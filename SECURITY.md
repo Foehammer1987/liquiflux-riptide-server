@@ -98,6 +98,13 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
 - Server timeouts: headers 5 s, body 30 s, response 60 s, idle 90 s, headers at most 16 KiB.
   JSON bodies at most 4 KiB, unknown fields refused.
 
+**Scan settings (api/settings.go, scanner/daemon.py)**
+- Owner-only, LAN-port-only `POST /api/v1/admin/settings`, strict JSON (known fields, ranges
+  checked). The API writes it as `import/settings.request.json`; the scanner reads it (max
+  4 KiB, no symlinks), checks every value against the same limits again, and deletes it. The
+  worst a compromised API could do through it is pause scanning or change pacing within
+  those limits.
+
 **Two listeners**
 - Public port 8090 has no admin routes at all (they don't exist on that mux, so they 404).
 - LAN port 8089 refuses any request carrying Cloudflare headers (421) and any peer outside

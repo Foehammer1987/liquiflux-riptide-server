@@ -29,6 +29,23 @@
   <section id="owner" hidden>
     <h2>Server</h2>
     <dl id="status"></dl>
+    <h2>Scanning your library</h2>
+    <p id="scan-note" class="muted"></p>
+    <button id="scan-toggle" type="button">Start scanning</button>
+    <details id="scan-settings">
+      <summary>Scan settings</summary>
+      <form id="settings-form">
+        <label>Films at once <input id="set-workers" type="number" min="1" max="8" required></label>
+        <span class="muted">1-2 if the GPU also transcodes for Plex.</span>
+        <label>Decode threads per film <input id="set-readers" type="number" min="1" max="8" required></label>
+        <label>Films per round <input id="set-batch" type="number" min="1" max="500" required></label>
+        <label>Look for new films every (minutes) <input id="set-interval" type="number" min="5" max="1440" required></label>
+        <label class="check"><input id="set-anytime" type="checkbox"> Scan at any time of day</label>
+        <span id="hours-row">Only between <input id="set-from" type="number" min="0" max="23" required>:00 and <input id="set-to" type="number" min="0" max="23" required>:00</span>
+        <button id="settings-save" type="submit">Save settings</button>
+        <p id="settings-state" class="muted"></p>
+      </form>
+    </details>
     <h2>Import a pack</h2>
     <p class="muted">A .xrpack from X-Ray Desktop. Only on your home network.</p>
     <input id="pack" type="file" accept=".xrpack,application/zip">

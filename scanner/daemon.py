@@ -31,6 +31,8 @@ STATUS = DATA / "status" / "status.json"
 STATE = DATA / "status" / "state.json"
 OVERRIDES = DATA / "config" / "overrides.txt"
 LINKED_TOKEN = DATA / "config" / "plex_token"
+SETTINGS = DATA / "config" / "settings.json"
+SETTINGS_REQUEST = IMPORT / "settings.request.json"  # written by the API (owner, LAN page)
 CLIENT_ID = DATA / "config" / "client_id"
 PLEX_TV = "https://plex.tv"
 MODELS = Path(os.environ.get("XRAY_MODELS", "/models"))
@@ -124,7 +126,38 @@ def model_hashes() -> dict:
     return out
 
 
-VERSION = "0.9.45"
+# Owner-tunable scan settings. The template's variables are the defaults; the status page
+# (owner, LAN port) can change them, and they're kept in config/settings.json. Same limits as
+# the API enforces (api/settings.go).
+LIMITS = {"workers": (1, 8), "readers": (1, 8), "batch": (1, 500), "intervalMin": (5, 1440)}
+HOURS_RE = re.compile(r"^$|^([01]\d|2[0-3])-([01]\d|2[0-3])$")
+
+
+def clean_settings(raw: dict, base: dict) -> dict:
+    out = dict(base)
+    if not isinstance(raw, dict):
+        return out
+    if isinstance(raw.get("scanning"), bool):
+        out["scanning"] = raw["scanning"]
+    for k, (lo, hi) in LIMITS.items():
+        v = raw.get(k)
+        if isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi:
+            out[k] = v
+    if isinstance(raw.get("hours"), str) and HOURS_RE.match(raw["hours"]):
+        out["hours"] = raw["hours"]
+    return out
+
+
+def in_hours(hours: str, now: time.struct_time | None = None) -> bool:
+    """'' = any time; '01-07' = from 01:00 to 06:59 (wraps past midnight, e.g. '22-06')."""
+    if not hours:
+        return True
+    a, b = (int(x) for x in hours.split("-"))
+    h = (now or time.localtime()).tm_hour
+    return a <= h < b if a < b else (h >= a or h < b) if a != b else True
+
+
+VERSION = "0.9.46"
 
 
 class Service:
@@ -141,11 +174,11 @@ class Service:
         self.linked = False
         self.plex = Plex(self.plex_url, "")
         self.tmdb = secret("tmdb_key", "TMDB_KEY_FILE")
-        self.interval = env_int("XRAY_INTERVAL_MIN", 30, 5, 1440) * 60
-        self.batch = env_int("XRAY_BATCH", 20, 1, 500)
+        self.defaults = {"scanning": False, "workers": env_int("XRAY_WORKERS", 1, 1, 8), "readers": env_int("XRAY_READERS", 3, 1, 8),
+                         "batch": env_int("XRAY_BATCH", 20, 1, 500), "intervalMin": env_int("XRAY_INTERVAL_MIN", 30, 5, 1440),
+                         "hours": os.environ.get("XRAY_HOURS", "").strip() if HOURS_RE.match(os.environ.get("XRAY_HOURS", "").strip()) else ""}
+        self.settings = dict(self.defaults)
         self.settle = env_int("XRAY_SETTLE_MIN", 15, 0, 1440) * 60
-        self.workers = env_int("XRAY_WORKERS", 1, 1, 8)
-        self.readers = env_int("XRAY_READERS", 3, 1, 8)
         self.sections = [s.strip() for s in os.environ.get("XRAY_SECTIONS", "auto").split(",") if s.strip()]
         self.maps = [m.strip() for m in os.environ.get("XRAY_MAP", "").split(";") if "=" in m]
         self.require_gpu = os.environ.get("XRAY_REQUIRE_GPU", "0") in ("1", "true", "yes")
@@ -296,6 +329,51 @@ class Service:
                     out[str(m["ratingKey"])] = {"guid": m.get("guid"), "addedAt": m.get("addedAt", 0)}
         return out
 
+    # ---- settings ----
+    def load_settings(self) -> None:
+        try:
+            raw = json.loads(SETTINGS.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            # First start: wait for the owner (pack upload or "Start scanning"), unless this
+            # server already has timelines (an upgrade), which means scanning was going on.
+            raw = {"scanning": any(TIMELINES.glob("*.json"))}
+        self.settings = clean_settings(raw, self.defaults)
+        write_json(SETTINGS, self.settings)
+        self.publish_settings()
+
+    def publish_settings(self) -> None:
+        self.status["settings"] = self.settings
+        self.status["limits"] = {k: list(v) for k, v in LIMITS.items()}
+
+    def apply_request(self) -> bool:
+        """A settings change from the status page, dropped in import/ by the API. Returns True
+        if scanning was just switched on (so the wait ends now)."""
+        try:
+            if not SETTINGS_REQUEST.is_file() or SETTINGS_REQUEST.is_symlink() or SETTINGS_REQUEST.stat().st_size > 4096:
+                SETTINGS_REQUEST.unlink(missing_ok=True)
+                return False
+            raw = json.loads(SETTINGS_REQUEST.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            SETTINGS_REQUEST.unlink(missing_ok=True)
+            return False
+        SETTINGS_REQUEST.unlink(missing_ok=True)
+        was = self.settings["scanning"]
+        self.settings = clean_settings(raw, self.settings)
+        write_json(SETTINGS, self.settings)
+        self.publish_settings()
+        log("settings:", json.dumps(self.settings, sort_keys=True))
+        if not self.settings["scanning"]:
+            self.status.update(state="paused" if was else "waiting for you", message="")
+        self.save()
+        return self.settings["scanning"] and not was
+
+    def start_scanning(self, why: str) -> None:
+        if not self.settings["scanning"]:
+            self.settings["scanning"] = True
+            write_json(SETTINGS, self.settings)
+            self.publish_settings()
+            log("scanning switched on:", why)
+
     # ---- packs ----
     def imports(self, lib: dict[str, dict]) -> None:
         now = time.time()
@@ -318,6 +396,8 @@ class Service:
             out = IMPORT / ("done" if res.ok else "failed") / (p.name[: -len(".xrpack")] + ".result.json")
             write_json(out, res.__dict__)
             work.unlink(missing_ok=True)
+            if res.ok:
+                self.start_scanning("a pack was imported")
             log("import", "ok" if res.ok else "FAILED", p.name, res.error or f"{res.timelines_new} new, {res.timelines_replaced} replaced, {res.timelines_kept} kept")
         self.status["message"] = ""
 
@@ -343,16 +423,19 @@ class Service:
                         retry.append(f.stem)
                 except (OSError, ValueError):
                     pass
-        return todo[: self.batch] + [k for k in retry if k in lib][:200]
+        return todo[: self.settings["batch"]] + [k for k in retry if k in lib][:200]
 
     def scan(self, keys: list[str], lib: dict[str, dict]) -> None:
         """Scan in small chunks and import any waiting pack between them, so a pack uploaded
         while a batch runs (always the case on a first start with no timelines) is imported
         within a few minutes instead of after the whole batch, and its films aren't rescanned."""
         had = {k: (TIMELINES / f"{k}.json").exists() for k in keys}
-        step = max(2, self.workers * 2)
+        step = max(2, self.settings["workers"] * 2)
         i = 0
         while i < len(keys) and not stopping:
+            self.apply_request()
+            if not self.settings["scanning"] or not in_hours(self.settings["hours"]):
+                break
             if any(IMPORT.glob("*.xrpack")):
                 self.imports(lib)
                 keys = keys[:i] + [k for k in keys[i:] if had[k] or not (TIMELINES / f"{k}.json").exists()]
@@ -364,7 +447,7 @@ class Service:
     def _scan(self, keys: list[str], queue: int) -> None:
         if not keys:
             return
-        cmd = [sys.executable, "-I", str(APP / "xray_scan.py"), "--plex", self.plex_url, "--out", str(TIMELINES), "--cache", str(CACHE), "--models", str(MODELS), "--overrides", str(OVERRIDES), "--workers", str(self.workers), "--readers", str(self.readers)]
+        cmd = [sys.executable, "-I", str(APP / "xray_scan.py"), "--plex", self.plex_url, "--out", str(TIMELINES), "--cache", str(CACHE), "--models", str(MODELS), "--overrides", str(OVERRIDES), "--workers", str(self.settings["workers"]), "--readers", str(self.settings["readers"])]
         for m in self.maps:
             cmd += ["--map", m]
         for k in keys:
@@ -399,15 +482,25 @@ class Service:
 
     def run(self) -> None:
         self.setup()
+        self.load_settings()
         while not stopping:
             try:
+                self.apply_request()
                 lib = self.library()
                 self.imports(lib)
-                keys = self.due(lib)
-                self.status["lastRun"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
-                self.scan(keys, lib)
                 waiting = len([k for k in lib if not (TIMELINES / f"{k}.json").exists()])
-                self.status.update(state="idle", queue=waiting, movies=len(lib), message="")
+                if not self.settings["scanning"]:
+                    self.status.update(state="waiting for you", queue=waiting, movies=len(lib),
+                                       message="Upload a pack or press Start scanning on this page to begin.")
+                elif not in_hours(self.settings["hours"]):
+                    self.status.update(state="outside scan hours", queue=waiting, movies=len(lib), message=f"Scans run between {self.settings['hours'].replace('-', ':00 and ')}:00.")
+                else:
+                    keys = self.due(lib)
+                    self.status["lastRun"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+                    self.scan(keys, lib)
+                    waiting = len([k for k in lib if not (TIMELINES / f"{k}.json").exists()])
+                    state = "idle" if self.settings["scanning"] else "paused"
+                    self.status.update(state=state, queue=waiting, movies=len(lib), message="")
             except Exception as e:  # noqa: BLE001 - keep the service alive; say what happened
                 if self.linked and isinstance(e, requests.HTTPError) and e.response is not None and e.response.status_code == 401:
                     log("Plex no longer accepts the linked token (device removed in Plex?); linking again")
@@ -417,16 +510,22 @@ class Service:
                 log("cycle failed:", msg)
                 self.status.update(state="error", message=msg)
             self.save()
-            # Packs dropped in are picked up within a minute; scans run every interval.
-            end = time.time() + self.interval
+            # Packs and settings changes are picked up within a minute; scans run every interval
+            # (or right away when scanning is switched on).
+            end = time.time() + self.settings["intervalMin"] * 60
             while not stopping and time.time() < end:
-                sleep(60)
+                sleep(30)
+                if self.apply_request():
+                    break
                 if any(IMPORT.glob("*.xrpack")):
+                    was = self.settings["scanning"]
                     try:
                         self.imports(self.library())
                     except Exception as e:  # noqa: BLE001
                         log("import failed:", self.plex.redact(str(e))[:300])
                     self.save()
+                    if self.settings["scanning"] and not was:
+                        break
 
 
 def sleep(sec: float) -> None:

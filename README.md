@@ -89,7 +89,12 @@ Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<com
 
 4. **liquiflux-xray-api:** set *Plex URL*. Leave *Allowed users* empty. Apply.
 
-5. Open `http://<unraid-ip>:8089` and sign in with Plex: you should see the server status.
+5. Open `http://<unraid-ip>:8089` (also the scanner's WebUI link) and sign in with Plex as
+   the owner. The scanner is **waiting for you**: it scans nothing until you either upload a
+   pack (*Import a pack*; the films the pack doesn't cover are then scanned) or press
+   *Start scanning*. *Scan settings* there set films at once, decode threads, films per round,
+   how often to look for new films, and the hours scans may run; *Pause scanning* stops after
+   the films in progress.
 
 6. In Liquiflux: Settings > Discovery > X-Ray Server = `http://<unraid-ip>:8089` and Save. It
    should say "Saved, signed in to X-Ray".
@@ -186,7 +191,8 @@ Template fields and `.env` (Compose) use the same names.
 | `XRAY_TRUSTED_PROXIES` | private ranges | Who may say which address a visitor came from (`Cf-Connecting-Ip`). Set it to cloudflared's address to be strict |
 | `XRAY_LAN_CIDRS` | private ranges + 100.64/10 | Who the LAN port answers |
 | `XRAY_SECTIONS` | `auto` | Movie libraries to scan: `auto` = all, or Plex section ids |
-| `XRAY_INTERVAL_MIN`, `XRAY_BATCH` | `30`, `20` | How often to look for new movies, and how many per round |
+| `XRAY_INTERVAL_MIN`, `XRAY_BATCH` | `30`, `20` | How often to look for new movies, and how many per round (starting values; the status page's Scan settings override them, as for the next three rows) |
+| `XRAY_HOURS` | empty | Only scan between these hours, e.g. `01-07`; empty = any time |
 | `XRAY_WORKERS`, `XRAY_READERS` | `1`, `3` | Scanner parallelism (1-2 workers suit a GPU shared with Plex) |
 | `XRAY_CPUS`, `XRAY_MEMORY` | `8`, `8g` | Container limits for the scanner (templates: Extra Parameters) |
 | `XRAY_REQUIRE_GPU` | `0` | `1` = stop with an error instead of falling back to the CPU |
@@ -195,7 +201,7 @@ Template fields and `.env` (Compose) use the same names.
 
 ## How new movies get scanned
 
-Every `XRAY_INTERVAL_MIN` minutes the scanner lists Plex's movie libraries (one request each),
+Once scanning is on (see step 5), every `XRAY_INTERVAL_MIN` minutes the scanner lists Plex's movie libraries (one request each),
 picks up to `XRAY_BATCH` movies with no timeline that were added over 15 minutes ago (so Plex
 has matched them), and scans them at low priority, matching faces only against each film's
 own Plex cast list. Animated films are detected from their frames and get the cast list only.

@@ -81,6 +81,7 @@ func (s *Server) Handler(lan bool) http.Handler {
 		mux.HandleFunc("GET /api/v1/status", s.owner(s.status))
 		mux.HandleFunc("POST /api/v1/admin/import", s.owner(s.upload))
 		mux.HandleFunc("GET /api/v1/admin/import/{id}", s.owner(s.importState))
+		mux.HandleFunc("POST /api/v1/admin/settings", s.owner(s.saveSettings))
 	}
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { fail(w, 404, "not found") })
 	return s.wrap(lan, mux)

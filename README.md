@@ -15,17 +15,9 @@ host.
 > This server waits for you on first start (step 5 below), so import the pack before it
 > starts scanning; from then on it only scans what's new.
 
-```
- Liquiflux (TV, phone, PC)                         Unraid / Docker host
- ─────────────────────────   https   ┌───────────────────────────────────────────┐
-  away from home ──► Cloudflare ──► cloudflared ──► :8090  xray-api (public port)  │
-  at home ─────────────────────── http ──────────► :8089  xray-api (LAN port)     │
-                                                     │ reads timelines (read-only)│
-                                                     ▼                            │
-                                    appdata/liquiflux-xray/timelines              │
-                                                     ▲ writes                     │
-                                     xray-scanner (no ports, GPU, Plex token) ────┘
-```
+<p align="center">
+  <img src="images/architecture.svg" alt="Liquiflux reaches the public port 8090 through Cloudflare and cloudflared when away from home, and the LAN port 8089 at home. xray-api reads timelines read-only; xray-scanner, with the GPU and Plex token but no ports, writes them." width="100%">
+</p>
 
 - **Sign-in is Plex.** Liquiflux already holds your Plex sign-in, so it just works: it swaps
   it for an X-Ray session (2 hours, renewed by itself) and never sends it anywhere else. The

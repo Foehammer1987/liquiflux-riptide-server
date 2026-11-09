@@ -1,6 +1,6 @@
 # Forgejo CI for the X-Ray server: on every pull request, push to main, and Run workflow.
-# Runs on the self-hosted runner (label `docker`). Builds and tests only: nothing is pushed to
-# a registry. .github/workflows/images.yml (publishing to ghcr.io) is unchanged and only runs
+# Runs on the self-hosted runner (label `docker`). Tests only: no images are built or pushed here.
+# .github/workflows/images.yml (publishing to ghcr.io) is unchanged and only runs
 # on GitHub; Forgejo ignores .github/ once .forgejo/ exists.
 name: ci
 
@@ -37,45 +37,3 @@ jobs:
       - name: Scanner importer tests
         working-directory: scanner
         run: python3 -m unittest -v test_importer
-
-  images:
-    needs: tests
-    runs-on: docker
-    container:
-      # Ubuntu with the Docker CLI. The job talks to the runner host's Docker, so the runner
-      # must hand its job containers the Docker socket (forgejo-runner config:
-      # container.docker_host: automount, or valid_volumes + options mounting
-      # /var/run/docker.sock).
-      image: ghcr.io/catthehacker/ubuntu:act-22.04
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: liquiflux-xray-api
-            context: api
-            file: api/Dockerfile
-          - name: liquiflux-xray-scanner
-            context: .
-            file: scanner/Dockerfile
-    steps:
-      - uses: actions/checkout@v4
-      - name: Docker
-        run: |
-          if ! docker version >/dev/null 2>&1; then
-            echo "::error::No Docker in this job. Let the runner mount the Docker socket into job containers (see the comment in .forgejo/workflows/ci.yml)."
-            exit 1
-          fi
-          docker version --format 'Docker {{.Server.Version}}'
-      - name: Build ${{ matrix.name }}
-        run: |
-          v=$(tr -d '[:space:]' < VERSION)
-          tag="ci/${{ matrix.name }}:${v}-${GITHUB_SHA::8}"
-          docker build --pull -f "${{ matrix.file }}" -t "$tag" \
-            --label org.opencontainers.image.title=${{ matrix.name }} \
-            --label org.opencontainers.image.version="$v" \
-            --label org.opencontainers.image.revision="$GITHUB_SHA" \
-            "${{ matrix.context }}"
-          docker image ls "$tag"
-          # Built only to prove it builds: remove it so CI runs don't fill the host's disk.
-          docker image rm "$tag"

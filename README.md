@@ -47,6 +47,10 @@ Built from this repository by GitHub Actions ([images.yml](.github/workflows/ima
 
 Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<commit>`.
 
+On a self-hosted Forgejo, [.forgejo/workflows/ci.yml](.forgejo/workflows/ci.yml) runs the API
+and importer tests and builds both images on every pull request and push to `main`, without
+pushing them anywhere. The image builds need a runner that hands its jobs the Docker socket.
+
 ## Needs
 
 - Unraid 6.12 or 7.x (or any Linux Docker host).

@@ -1,7 +1,9 @@
 # Forgejo CI for the X-Ray server: on every pull request, push to main, and Run workflow.
-# Runs on the self-hosted runner (label `docker`). Tests only: no images are built or pushed here.
-# .github/workflows/images.yml (publishing to ghcr.io) is unchanged and only runs
-# on GitHub; Forgejo ignores .github/ once .forgejo/ exists.
+# Runs on the self-hosted runner (label `docker`). Builds and tests only: nothing is pushed to
+# a registry. The image builds go to a CI-only rootless BuildKit container (ci-buildkit) on the
+# Docker network ci-net, which the runner puts its jobs on; jobs never get Unraid's Docker.
+# .github/workflows/images.yml (publishing to ghcr.io) is unchanged and only runs on GitHub;
+# Forgejo ignores .github/ once .forgejo/ exists.
 name: ci
 
 on:
@@ -37,3 +39,42 @@ jobs:
       - name: Scanner importer tests
         working-directory: scanner
         run: python3 -m unittest -v test_importer
+
+  images:
+    needs: tests
+    runs-on: docker
+    container:
+      # buildctl, the BuildKit client. Jobs send the build to the CI-only rootless BuildKit
+      # (container ci-buildkit on the ci-net Docker network that the runner puts jobs on), so
+      # no job ever gets a Docker socket. Pinned by digest (v0.34.2).
+      image: moby/buildkit:v0.34.2@sha256:97719ccb2ac86fb44fd36f330a6d302f63dddd5326f3ada24f9c05ccac0d9098
+    timeout-minutes: 60
+    env:
+      BUILDKIT_HOST: tcp://ci-buildkit:1234
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: liquiflux-xray-api
+            context: api
+            dockerfile: api
+          - name: liquiflux-xray-scanner
+            context: .
+            dockerfile: scanner
+    steps:
+      - name: Node.js for the actions
+        run: apk add --no-cache nodejs git bash
+      - uses: actions/checkout@v4
+      - name: Build ${{ matrix.name }}
+        run: |
+          buildctl debug workers >/dev/null || { echo "::error::Can't reach the CI BuildKit at $BUILDKIT_HOST (the ci-buildkit container, on the ci-net network)."; exit 1; }
+          v=$(tr -d '[:space:]' < VERSION)
+          # Built to prove it builds; the image stays in BuildKit's cache and isn't pushed anywhere.
+          buildctl build --progress plain \
+            --frontend dockerfile.v0 \
+            --local context=${{ matrix.context }} \
+            --local dockerfile=${{ matrix.dockerfile }} \
+            --opt filename=Dockerfile \
+            --opt label:org.opencontainers.image.title=${{ matrix.name }} \
+            --opt label:org.opencontainers.image.version="$v" \
+            --opt label:org.opencontainers.image.revision="$GITHUB_SHA"

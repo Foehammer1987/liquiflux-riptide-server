@@ -48,7 +48,9 @@ Built from this repository by GitHub Actions ([images.yml](.github/workflows/ima
 Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<commit>`.
 
 On a self-hosted Forgejo, [.forgejo/workflows/ci.yml](.forgejo/workflows/ci.yml) runs the API
-and importer tests on every pull request and push to `main`. It does not build the images.
+and importer tests and builds both images on every pull request and push to `main`, without
+pushing them anywhere. The builds go to a CI-only rootless BuildKit (`ci-buildkit` on the Docker
+network `ci-net`), so CI jobs never get the host's Docker.
 
 ## Needs
 

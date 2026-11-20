@@ -46,6 +46,7 @@ func NewSessions(ttl time.Duration) *Sessions {
 	return &Sessions{key: k, ttl: ttl, now: time.Now, revoked: map[string]int64{}}
 }
 
+// "xr1." is from the X-Ray era. Liquiflux checks for it, so it stays.
 const tokenPrefix = "xr1."
 
 var b64 = base64.RawURLEncoding

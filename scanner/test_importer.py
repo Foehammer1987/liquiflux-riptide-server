@@ -90,6 +90,19 @@ class T(unittest.TestCase):
         self.assertEqual(list(self.tl.iterdir()), [])
         return r.error
 
+    def test_pack_magic_old_and_new(self):
+        # Packs from X-Ray Desktop and Riptide Desktop use the old magic; the new one is accepted too.
+        self.assertEqual(importer.FORMAT, "liquiflux-xray-pack")
+        for magic in ("liquiflux-xray-pack", "liquiflux-riptide-pack"):
+            for p in self.tl.iterdir():
+                p.unlink()
+            make(self.pack, {"timelines/1.json": tl("1")}, format=magic)
+            r = self.run_import()
+            self.assertTrue(r.ok, f"{magic}: {r.error}")
+        for p in self.tl.iterdir():
+            p.unlink()
+        self.assertIn("not a v1", self.bad({"timelines/1.json": tl("1")}, format="something-else"))
+
     def test_other_server(self):
         self.assertIn("different Plex server", self.bad({"timelines/1.json": tl("1")}, server={"machineIdentifier": "x" * 40}))
 

@@ -19,11 +19,11 @@ import (
 // plexTV is a var only so the tests can point it at a fake.
 var plexTV = "https://plex.tv"
 
-const product = "Liquiflux X-Ray"
+const product = "Liquiflux Riptide"
 
 var (
 	errNoAccess  = errors.New("this Plex account has no access to this server")
-	errNotAllowd = errors.New("this Plex account isn't allowed on this X-Ray server")
+	errNotAllowd = errors.New("this Plex account isn't allowed on this Riptide server")
 	errBadToken  = errors.New("Plex didn't accept that sign-in")
 	errPlexDown  = errors.New("couldn't reach Plex to check the sign-in; try again shortly")
 )
@@ -72,6 +72,8 @@ func NewPlex(cfg Config) *Plex {
 func (p *Plex) setServer(id string) {
 	p.serverID.Store(id)
 	// Stable per server, so plex.tv's "authorized devices" list doesn't fill up.
+	// The seed keeps its X-Ray era name on purpose: changing it would give the server a new
+	// client identifier, and plex.tv would list it as a new device.
 	p.clientID = "liquiflux-xray-" + hashHex("liquiflux-xray|" + id)[:24]
 }
 
@@ -148,7 +150,7 @@ func (p *Plex) checkBypass(ctx context.Context) bool {
 }
 
 func (p *Plex) probeLocked(ctx context.Context) bool {
-	st, err := p.getJSON(ctx, p.pms, p.cfg.PlexURL+"/library/sections", "xray-not-a-token-"+hashHex(p.ServerID() + "|" + randHex(6))[:16], nil)
+	st, err := p.getJSON(ctx, p.pms, p.cfg.PlexURL+"/library/sections", "riptide-not-a-token-"+hashHex(p.ServerID() + "|" + randHex(6))[:16], nil)
 	if err != nil || st >= 500 {
 		return false // Plex down: leave the last answer (which starts as "bypassed")
 	}
@@ -173,7 +175,7 @@ func (p *Plex) freshBypass(ctx context.Context) (bool, error) {
 	return p.bypass.Load(), nil
 }
 
-// Verify says who a Plex token belongs to and whether they may use X-Ray.
+// Verify says who a Plex token belongs to and whether they may use Riptide.
 func (p *Plex) Verify(ctx context.Context, token string) (User, error) {
 	if !validPlexToken(token) {
 		return User{}, errBadToken

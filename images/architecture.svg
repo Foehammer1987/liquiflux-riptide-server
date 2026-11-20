@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1200" height="600" viewBox="0 0 1200 600" role="img" aria-labelledby="t d">
-  <title id="t">How the Liquiflux X-Ray server fits together</title>
-  <desc id="d">Liquiflux away from home reaches the xray-api public port 8090 over https through Cloudflare and cloudflared. At home it reaches the LAN port 8089 over http. The api reads timelines read-only from appdata; the xray-scanner, which has the GPU and Plex token but no ports, writes them.</desc>
+  <title id="t">How the Liquiflux Riptide server fits together</title>
+  <desc id="d">Liquiflux away from home reaches the riptide-api public port 8090 over https through Cloudflare and cloudflared. At home it reaches the LAN port 8089 over http. The api reads timelines read-only from appdata; the riptide-scanner, which has the GPU and Plex token but no ports, writes them.</desc>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
       <path d="M0 0L10 5L0 10z" fill="#4CC3FF"/>
@@ -55,7 +55,7 @@
 
   <!-- API -->
   <rect class="card" x="740" y="115" width="385" height="185" rx="14"/>
-  <text class="m" x="764" y="148" font-size="18" font-weight="700">xray-api</text>
+  <text class="m" x="764" y="148" font-size="18" font-weight="700">riptide-api</text>
   <text class="s" x="860" y="148">no Plex token · no shell · tiny image</text>
 
   <rect x="758" y="172" width="350" height="40" rx="10" fill="#10324A" stroke="#4CC3FF" stroke-width="1.5"/>
@@ -76,7 +76,7 @@
 
   <!-- Scanner -->
   <rect class="card" x="740" y="448" width="385" height="90" rx="14"/>
-  <text class="m" x="764" y="481" font-size="18" font-weight="700">xray-scanner</text>
+  <text class="m" x="764" y="481" font-size="18" font-weight="700">riptide-scanner</text>
   <text class="s" x="764" y="509">NVIDIA GPU · Plex token · no ports at all</text>
   <line x1="932" y1="446" x2="932" y2="407" stroke="#8A97AD" stroke-width="2" marker-end="url(#g)"/>
   <text class="l" x="944" y="431">writes</text>

@@ -1,4 +1,4 @@
-# X-Ray server: security design and how to check it
+# Riptide server: security design and how to check it
 
 Written for re-checking (by you, or by another model such as Fable). Every claim below names
 the file that implements it, and section 5 has commands that test it on the running server.
@@ -9,12 +9,12 @@ the file that implements it, and section 5 has commands that test it on the runn
 |---|---|---|
 | Owner's Plex token | scanner container only: `config/plex_token` (0600, from plex.tv/link) or a root-only secret file | full control of the Plex account |
 | Users' Plex tokens | in transit to `POST /api/v1/auth/plex`, then forgotten | their Plex account |
-| X-Ray sessions | Liquiflux memory / browser cookie | read timelines for 2 h |
+| Riptide sessions | Liquiflux memory / browser cookie | read timelines for 2 h |
 | Timelines | appdata | who's on screen when in your movies (low value) |
 | Unraid itself | | everything |
 
-Internet path: Cloudflare edge (TLS) -> your cloudflared container -> `xray-api` port 8090.
-Only `xray-api` is reachable. `xray-scanner` has no ports.
+Internet path: Cloudflare edge (TLS) -> your cloudflared container -> `riptide-api` port 8090.
+Only `riptide-api` is reachable. `riptide-scanner` has no ports.
 
 ## 2. Controls
 
@@ -25,11 +25,11 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
   `import` folder (where packs wait for the scanner).
 - Both: non-root (99:100), read-only root filesystem, all capabilities dropped,
   `no-new-privileges`, pid/memory/CPU limits, log rotation.
-- `xray-api` is a static Go binary on `distroless/static` (no shell, no package manager, no
+- `riptide-api` is a static Go binary on `distroless/static` (no shell, no package manager, no
   libc), built from the Go standard library only: there are no third-party Go modules
   (`api/go.mod` has no requires). `go vet` and the tests run inside the image build.
-- `xray-scanner`: pip is removed from the final image; no compilers; `/tmp` is a noexec tmpfs.
-- `xray-scanner` sets `ORT_DISABLE_TELEMETRY=1` (image and the scan process). Newer onnxruntime Linux
+- `riptide-scanner`: pip is removed from the final image; no compilers; `/tmp` is a noexec tmpfs.
+- `riptide-scanner` sets `ORT_DISABLE_TELEMETRY=1` (image and the scan process). Newer onnxruntime Linux
   wheels (seen in 1.31.1) carry Microsoft's 1DS telemetry client, which posts to
   mobile.events.data.microsoft.com and is only stopped by that variable. The pinned 1.26.0 has no such
   client (no OneCollector / events.data.microsoft.com strings in its libraries, checked 2026-11-01); the
@@ -70,10 +70,10 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
   Plex accepted, before trusting it; if Plex says yes, this check is switched off (logged)
   and only plex.tv sign-ins work. It fails closed: until Plex has answered (say Plex was
   still starting after a reboot), no server token is trusted and the app is told to retry.
-- Set `XRAY_TRUSTED_PROXIES` to your cloudflared container's address. The default (every
+- Set `RIPTIDE_TRUSTED_PROXIES` to your cloudflared container's address. The default (every
   private address) lets anyone on your LAN who connects to 8090 directly claim any visitor
   address, which only gets around the per-address rate limits.
-- Liquiflux sends its Plex token to the X-Ray address set in its Settings. Only point it at
+- Liquiflux sends its Plex token to the Riptide address set in its Settings. Only point it at
   a server whose operator you trust with that token (your own, or your Plex server owner's).
 - Calls to plex.tv: 10 s timeout, no redirects, responses capped at 1 MiB, token in a header.
   All outgoing Plex calls share one rate limit (5/s) so the server can't be used to flood
@@ -93,7 +93,7 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
 - 10 failed sign-ins in 15 minutes locks that address out for 15 minutes.
 - At most 128 requests in flight per port; memory for per-visitor state is capped.
 - Visitor address: `Cf-Connecting-Ip` only when the connection comes from
-  `XRAY_TRUSTED_PROXIES` (private ranges by default, i.e. cloudflared); otherwise the TCP
+  `RIPTIDE_TRUSTED_PROXIES` (private ranges by default, i.e. cloudflared); otherwise the TCP
   peer.
 - Server timeouts: headers 5 s, body 30 s, response 60 s, idle 90 s, headers at most 16 KiB.
   JSON bodies at most 4 KiB, unknown fields refused.
@@ -108,7 +108,7 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
 **Two listeners**
 - Public port 8090 has no admin routes at all (they don't exist on that mux, so they 404).
 - LAN port 8089 refuses any request carrying Cloudflare headers (421) and any peer outside
-  `XRAY_LAN_CIDRS` (403), so a tunnel mistakenly pointed at it doesn't expose admin.
+  `RIPTIDE_LAN_CIDRS` (403), so a tunnel mistakenly pointed at it doesn't expose admin.
 
 **What leaves the server (api/store.go)**
 - Timeline files are parsed and re-encoded with only what Liquiflux uses (people, spans,
@@ -142,11 +142,11 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
 
 - Anyone your Plex server is shared with can read any title's timeline by ratingKey,
   including titles in libraries not shared with them (cast and times only). Use
-  `XRAY_ALLOWED_USERS` / `XRAY_OWNER_ONLY` if that matters. The allow list matches the
+  `RIPTIDE_ALLOWED_USERS` / `RIPTIDE_OWNER_ONLY` if that matters. The allow list matches the
   account id or username, which Plex fixes; the free-text display name only counts for Plex
   Home members, who have no username and whose names the owner sets.
-- Removing someone's Plex access takes up to `XRAY_SESSION_HOURS` to lock them out of X-Ray
-  (restart `xray-api` to do it immediately).
+- Removing someone's Plex access takes up to `RIPTIDE_SESSION_HOURS` to lock them out of Riptide
+  (restart `riptide-api` to do it immediately).
 - Cloudflare terminates TLS, so Plex tokens of people signing in through the tunnel pass
   through Cloudflare (as for every service behind a tunnel, Seerr included).
 - Packs are parsed in the scanner container, which holds the Plex token. Uploads are owner +
@@ -155,7 +155,7 @@ Only `xray-api` is reachable. `xray-scanner` has no ports.
   are pinned below the newest for Pascal support (see above).
 - On the LAN, anyone can send a made-up `Cf-Connecting-Ip` to the public port (default trust
   is all private ranges); that only changes which bucket their rate limit lands in. Set
-  `XRAY_TRUSTED_PROXIES` to cloudflared's address to stop it.
+  `RIPTIDE_TRUSTED_PROXIES` to cloudflared's address to stop it.
 
 ## 4. Keeping it current
 
@@ -173,19 +173,19 @@ Python: change versions in `scanner/requirements.lock` (sha256s from each packag
 ## 5. Checks you can run on Unraid
 
 ```bash
-cd /path/to/liquiflux-xray-server   # this repository
+cd /path/to/liquiflux-riptide-server   # this repository
 IP=127.0.0.1   # or the Unraid IP from another machine
 
 # Container hardening as Docker sees it
-for c in liquiflux-xray-api liquiflux-xray-scanner; do
+for c in liquiflux-riptide-api liquiflux-riptide-scanner; do
   docker inspect -f '{{.Name}} user={{.Config.User}} ro={{.HostConfig.ReadonlyRootfs}} caps={{.HostConfig.CapDrop}} sec={{.HostConfig.SecurityOpt}} priv={{.HostConfig.Privileged}} ports={{.HostConfig.PortBindings}}' $c
 done
-docker exec liquiflux-xray-api sh -c id      # fails: there is no shell
-docker inspect -f '{{.Config.Env}}' liquiflux-xray-scanner | grep -ci token   # 0: no token in env
+docker exec liquiflux-riptide-api sh -c id      # fails: there is no shell
+docker inspect -f '{{.Config.Env}}' liquiflux-riptide-scanner | grep -ci token   # 0: no token in env
 
 # Vulnerability scans of both images (Trivy, by Aqua Security)
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --scanners vuln,secret ghcr.io/foehammer1987/liquiflux-xray-api:latest
-docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --scanners vuln,secret ghcr.io/foehammer1987/liquiflux-xray-scanner:latest
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --scanners vuln,secret ghcr.io/foehammer1987/liquiflux-riptide-api:latest
+docker run --rm -v /var/run/docker.sock:/var/run/docker.sock aquasec/trivy:latest image --scanners vuln,secret ghcr.io/foehammer1987/liquiflux-riptide-scanner:latest
 # Go: known vulnerabilities in the code paths actually used
 docker run --rm -v "$PWD/api":/src -w /src golang:1.27-trixie go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 # Python packages against the PyPA advisory database
@@ -199,8 +199,8 @@ curl -s -X POST -H 'Content-Type: application/json' -d '{"plexToken":"nope-nope-
 curl -s "http://$IP:8090/api/v1/timeline/..%2f..%2fetc%2fpasswd" ; echo # 401/404, never a file
 curl -sI http://$IP:8090/ | grep -iE 'content-security|x-frame|nosniff|referrer'
 # Through the tunnel (from outside): the same, plus
-curl -sI https://xray.yourdomain/ | grep -i strict-transport
-curl -s https://xray.yourdomain/api/v1/status ; echo                   # 404
+curl -sI https://riptide.yourdomain/ | grep -i strict-transport
+curl -s https://riptide.yourdomain/api/v1/status ; echo                   # 404
 ```
 
 ## 6. Asking another model to review it

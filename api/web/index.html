@@ -4,12 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="referrer" content="no-referrer">
-<title>Liquiflux X-Ray</title>
+<title>Liquiflux Riptide</title>
 <link rel="stylesheet" href="/style.css">
 </head>
 <body>
 <main>
-  <h1>Liquiflux X-Ray</h1>
+  <h1>Liquiflux Riptide</h1>
   <p class="lede">See who's on screen when you pause a movie in Liquiflux.</p>
 
   <section id="signed-out" hidden>
@@ -21,7 +21,7 @@
   <section id="signed-in" hidden>
     <p>Signed in as <strong id="who"></strong>. <button id="signout" type="button" class="link">Sign out</button></p>
     <h2>Use it in Liquiflux</h2>
-    <p>In Liquiflux, open Settings &gt; Discovery &gt; X-Ray Server and enter this address:</p>
+    <p>In Liquiflux, open Settings &gt; Servers &gt; Riptide Server (X-Ray Server in older versions) and enter this address:</p>
     <p><code id="addr"></code></p>
     <p class="muted">Liquiflux signs in with your Plex account by itself; you don't need to do anything else.</p>
   </section>
@@ -47,7 +47,7 @@
       </form>
     </details>
     <h2>Import a pack</h2>
-    <p class="muted">A .xrpack from X-Ray Desktop. Only on your home network.</p>
+    <p class="muted">A .xrpack from Riptide Desktop. Only on your home network.</p>
     <input id="pack" type="file" accept=".xrpack,application/zip">
     <button id="upload" type="button">Upload</button>
     <p id="upload-state" class="muted"></p>

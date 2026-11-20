@@ -1,31 +1,34 @@
-# Liquiflux X-Ray server
+# Liquiflux Riptide server
 
-Shares X-Ray timelines ("who's on screen right now") with the
+Riptide was called X-Ray until 0.10.0. Existing installs keep working; see
+[Upgrading from X-Ray](#upgrading-from-x-ray).
+
+Shares Riptide timelines ("who's on screen right now") with the
 Liquiflux Plex client, at home and through your Cloudflare Tunnel, to anyone who signs in
 with a Plex account that can use your Plex server. It also scans movies Plex adds, on your
-NVIDIA GPU, and imports packs made with [X-Ray Desktop](https://github.com/Foehammer1987/Liquiflux-xray-ML-PC). Built for Unraid; runs on any Docker
+NVIDIA GPU, and imports packs made with [Riptide Desktop](https://github.com/Foehammer1987/Liquiflux-riptide-ML-PC). Built for Unraid; runs on any Docker
 host.
 
 > **Got a big library? Scan it on your PC first.** The server's scanner is made to keep up
 > with the movies you add. A first scan of a whole library on a typical server GPU (or on
 > the CPU) can take days to weeks; a recent gaming PC is many times faster. The recommended way to bulk
 > process a library, unless your server has a powerful GPU, is
-> **[X-Ray Desktop](https://github.com/Foehammer1987/Liquiflux-xray-ML-PC)**: a Windows app that scans your Plex
+> **[Riptide Desktop](https://github.com/Foehammer1987/Liquiflux-riptide-ML-PC)**: a Windows app that scans your Plex
 > movies on any NVIDIA, AMD or Intel graphics card and sends the results here as a pack.
 > This server waits for you on first start (step 5 below), so import the pack before it
 > starts scanning; from then on it only scans what's new.
 
 <p align="center">
-  <img src="images/architecture.svg" alt="Liquiflux reaches the public port 8090 through Cloudflare and cloudflared when away from home, and the LAN port 8089 at home. xray-api reads timelines read-only; xray-scanner, with the GPU and Plex token but no ports, writes them." width="100%">
+  <img src="images/architecture.svg" alt="Liquiflux reaches the public port 8090 through Cloudflare and cloudflared when away from home, and the LAN port 8089 at home. riptide-api reads timelines read-only; riptide-scanner, with the GPU and Plex token but no ports, writes them." width="100%">
 </p>
 
 - **Sign-in is Plex.** Liquiflux already holds your Plex sign-in, so it just works: it swaps
-  it for an X-Ray session (2 hours, renewed by itself) and never sends it anywhere else. The
+  it for a Riptide session (2 hours, renewed by itself) and never sends it anywhere else. The
   web page at the server's address has a "Sign in with Plex" button (the same flow Seerr
   uses), mainly so the owner can see the scanner's status and upload packs.
 - **Who gets in:** you, and everyone your Plex server is shared with right now, checked live
   with plex.tv at every sign-in. Nothing to maintain. (You can narrow it with
-  `XRAY_ALLOWED_USERS` or `XRAY_OWNER_ONLY=1`, but the default needs neither.)
+  `RIPTIDE_ALLOWED_USERS` or `RIPTIDE_OWNER_ONLY=1`, but the default needs neither.)
 - **Why two containers?** On purpose, for security. The API is the only part the internet
   can reach, and it holds nothing worth stealing: no Plex token, no GPU, timelines
   read-only, a tiny image with no shell. The scanner holds your Plex owner token (full
@@ -42,10 +45,10 @@ What the two containers can and can't do is in [SECURITY.md](SECURITY.md).
 
 Built from this repository by GitHub Actions ([images.yml](.github/workflows/images.yml)):
 
-- `ghcr.io/foehammer1987/liquiflux-xray-api` (static Go binary on distroless, ~10 MB)
-- `ghcr.io/foehammer1987/liquiflux-xray-scanner` (Python + CUDA 12 + face models, ~3 GB)
+- `ghcr.io/foehammer1987/liquiflux-riptide-api` (static Go binary on distroless, ~10 MB)
+- `ghcr.io/foehammer1987/liquiflux-riptide-scanner` (Python + CUDA 12 + face models, ~3 GB)
 
-Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.9.40`), and `sha-<commit>`.
+Tags: `latest`, the release in [VERSION](VERSION) (e.g. `0.10.0`), and `sha-<commit>`.
 
 On a self-hosted Forgejo, [.forgejo/workflows/ci.yml](.forgejo/workflows/ci.yml) runs the API
 and importer tests and builds both images on every pull request and push to `main`, without
@@ -58,7 +61,7 @@ network `ci-net`), so CI jobs never get the host's Docker.
 - For GPU scanning: the **Nvidia Driver** plugin (driver 525 or newer). GTX 10-series
   (Pascal) and newer work. Without a GPU the scanner still runs, slowly, on the CPU.
 - Optional: Cloudflare Tunnel already running (for example the official
-  `cloudflare/cloudflared` container). Without it, X-Ray works at home only.
+  `cloudflare/cloudflared` container). Without it, Riptide works at home only.
 
 ## Install on Unraid (templates)
 
@@ -69,10 +72,10 @@ network `ci-net`), so CI jobs never get the host's Docker.
    where Unraid keeps your saved settings: a copy there makes *Edit* open blank fields):
 
    ```bash
-   mkdir -p /boot/config/plugins/dockerMan/templates/liquiflux-xray
-   cd /boot/config/plugins/dockerMan/templates/liquiflux-xray
+   mkdir -p /boot/config/plugins/dockerMan/templates/liquiflux-riptide
+   cd /boot/config/plugins/dockerMan/templates/liquiflux-riptide
    for t in api scanner; do
-     curl -fsSLo liquiflux-xray-$t.xml https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid/liquiflux-xray-$t.xml
+     curl -fsSLo liquiflux-riptide-$t.xml https://raw.githubusercontent.com/Foehammer1987/liquiflux-riptide-server/main/unraid/liquiflux-riptide-$t.xml
    done
    ```
 
@@ -81,30 +84,31 @@ network `ci-net`), so CI jobs never get the host's Docker.
    opens those. Downloading the templates again later only adds new fields; it never
    touches your settings.
 
-3. **liquiflux-xray-scanner:** set *Plex URL* (e.g. `192.168.1.10:32400`; `http://` is optional), *Movies*
+3. **liquiflux-riptide-scanner:** set *Plex URL* (e.g. `192.168.1.10:32400`; `http://` is optional), *Movies*
    (your movies share; *Movies 2* and *Movies 3* for more folders) and *Path map* (`<the path Plex uses>=/media/movies`; check a movie in
    Plex: Get Info > View XML > `Part file="..."`). Apply. The first pull is about 3 GB.
    **Link it to Plex:** open the scanner's log (Docker tab > its icon > Logs). It shows
    `go to https://plex.tv/link ... and enter ABCD`. Open plex.tv/link signed in as the
    **owner** of the Plex server and enter the code. The scanner checks the account owns this
-   server, then saves its token in `appdata/liquiflux-xray/config/plex_token`, readable only
+   server, then saves its token in `appdata/liquiflux-riptide/config/plex_token`, readable only
    by the scanner's user. The token never goes into the template, the container's settings,
    or the log. (To link again later, delete that file and restart the scanner.)
    Its log then says `GPU: CUDA (<your GPU>)`. If it says `CPU`, see Troubleshooting.
    No NVIDIA GPU: remove `--runtime=nvidia` from Extra Parameters.
 
-4. **liquiflux-xray-api:** set *Plex URL*. Leave *Allowed users* empty. Apply.
+4. **liquiflux-riptide-api:** set *Plex URL*. Leave *Allowed users* empty. Apply.
 
 5. Open `http://<unraid-ip>:8089` (also the scanner's WebUI link) and sign in with Plex as
    the owner. The scanner is **waiting for you**: it scans nothing until you either upload a
    pack (*Import a pack*; the films the pack doesn't cover are then scanned) or press
-   *Start scanning*. For a big library, make that pack with [X-Ray Desktop](https://github.com/Foehammer1987/Liquiflux-xray-ML-PC) on
+   *Start scanning*. For a big library, make that pack with [Riptide Desktop](https://github.com/Foehammer1987/Liquiflux-riptide-ML-PC) on
    your PC first (see the note at the top); it can also *Send* it straight to this address. *Scan settings* there set films at once, decode threads, films per round,
    how often to look for new films, and the hours scans may run; *Pause scanning* stops after
    the films in progress.
 
-6. In Liquiflux: Settings > Discovery > X-Ray Server = `http://<unraid-ip>:8089` and Save. It
-   should say "Saved, signed in to X-Ray".
+6. In Liquiflux: Settings > Servers > Riptide Server (called X-Ray Server in older Liquiflux
+   versions) = `http://<unraid-ip>:8089` and Save. It should say "Saved, signed in to Riptide"
+   (or "... to X-Ray" in older versions).
 
 Both templates already run the containers as `99:100` with a read-only root filesystem, all
 capabilities dropped, `no-new-privileges`, and pid/memory/CPU limits (Extra Parameters). Keep
@@ -115,61 +119,87 @@ templates, do the same once in the terminal, then pick the network in each templ
 *Network Type* (Unraid lists custom networks there):
 
 ```bash
-docker network create liquiflux-xray-api
-docker network create liquiflux-xray-scanner
+docker network create liquiflux-riptide-api
+docker network create liquiflux-riptide-scanner
 ```
 
 **Optional: a secret file instead of plex.tv/link.** For a token kept in a folder only root
 can open, with tighter folder permissions than Unraid's default, run the setup script
 before adding the scanner, then set the scanner's *Plex token file* (advanced view) to
-`/mnt/user/appdata/liquiflux-xray/secrets/plex_token`:
+`/mnt/user/appdata/liquiflux-riptide/secrets/plex_token`:
 
 ```bash
-curl -fsSLo /tmp/xray-setup.sh https://raw.githubusercontent.com/Foehammer1987/liquiflux-xray-server/main/unraid-setup.sh
-less /tmp/xray-setup.sh                      # read it first
-bash /tmp/xray-setup.sh /mnt/user/appdata/liquiflux-xray
+curl -fsSLo /tmp/riptide-setup.sh https://raw.githubusercontent.com/Foehammer1987/liquiflux-riptide-server/main/unraid-setup.sh
+less /tmp/riptide-setup.sh                      # read it first
+bash /tmp/riptide-setup.sh /mnt/user/appdata/liquiflux-riptide
 ```
 
 **Updating or reinstalling.** Unraid only pulls an image it doesn't have yet, so removing
 and re-adding a container keeps the old image. To get a new release: Docker tab > click the
-container's icon > *Force update* (or `docker pull ghcr.io/foehammer1987/liquiflux-xray-scanner:latest`
+container's icon > *Force update* (or `docker pull ghcr.io/foehammer1987/liquiflux-riptide-scanner:latest`
 and the same for `-api`). The scanner's first log lines name its version.
 
 ## Install with Docker Compose
 
 ```bash
-git clone https://github.com/Foehammer1987/liquiflux-xray-server
-cd liquiflux-xray-server
+git clone https://github.com/Foehammer1987/liquiflux-riptide-server
+cd liquiflux-riptide-server
 cp .env.example .env
-nano .env                      # PLEX_URL, XRAY_APPDATA, MOVIES_PATH and XRAY_MAP at least
+nano .env                      # PLEX_URL, RIPTIDE_APPDATA, MOVIES_PATH and RIPTIDE_MAP at least
 bash unraid-setup.sh           # makes the folders, asks for the Plex token (hidden)
 docker compose up -d           # pulls the images; add --build to build them here instead
-docker compose logs -f xray-scanner
+docker compose logs -f riptide-scanner
 ```
 
 Unraid's Compose Manager plugin works too: point a stack at the cloned folder.
 
+## Upgrading from X-Ray
+
+0.10.0 renames X-Ray to Riptide. Nothing has to change for an install that's already running:
+
+- **Settings.** Every `RIPTIDE_*` setting is also read under its old `XRAY_*` name when the new one
+  isn't set (the new name wins if both are), so an existing `.env` or template keeps working. The
+  logs say once per setting when an old name is used; rename them when convenient.
+- **Data.** Keep your existing appdata folder (`/mnt/user/appdata/liquiflux-xray`); there's no need
+  to copy or move anything. With the templates, point the *Timelines*, *Status*, *Import*, *Cache*
+  and *Config* paths at the old folder (the new templates default to
+  `/mnt/user/appdata/liquiflux-riptide`). With Compose, an `.env` with `XRAY_APPDATA` still works.
+  `unraid-setup.sh` uses the old folder by itself when the new one doesn't exist yet.
+- **Images and containers.** The images are now `ghcr.io/foehammer1987/liquiflux-riptide-api` and
+  `-scanner`, and the containers `liquiflux-riptide-api` / `liquiflux-riptide-scanner`. The old
+  `liquiflux-xray-*` images get no new releases. On Unraid, edit each container and change its
+  *Repository* (and its name if you like), or install the new templates and stop the old
+  containers. With Compose the project is now `liquiflux-riptide`: run
+  `docker compose -p liquiflux-xray down` once before `docker compose up -d`, so the old
+  containers free their ports.
+- **Sign-ins.** Liquiflux sessions keep working (the session tokens are unchanged), and a browser
+  signed in to the web page stays signed in (the old cookie names are still read).
+- **Timelines and packs.** Unchanged: timelines still say `"scanner": "liquiflux-xray 1"` and
+  packs are still `.xrpack` files with the `liquiflux-xray-pack` format, so packs and timelines
+  move between old and new versions both ways. Plex keeps seeing the same device (its client
+  identifier is unchanged); only its product name now reads "Liquiflux Riptide".
+
 ## Timelines you already have
 
-Packs from X-Ray Desktop do this through the upload on the web page. To copy files by hand:
-put timeline `*.json` files in `appdata/liquiflux-xray/timelines`, an `overrides.txt` in
-`appdata/liquiflux-xray/config/`, and a scanner `cache/people` folder in
-`appdata/liquiflux-xray/cache/people` (saves re-reading actors' photos). Then:
-`chown -R 99:100 /mnt/user/appdata/liquiflux-xray/{timelines,config,cache}`.
+Packs from Riptide Desktop do this through the upload on the web page. To copy files by hand:
+put timeline `*.json` files in `appdata/liquiflux-riptide/timelines`, an `overrides.txt` in
+`appdata/liquiflux-riptide/config/`, and a scanner `cache/people` folder in
+`appdata/liquiflux-riptide/cache/people` (saves re-reading actors' photos). Then:
+`chown -R 99:100 /mnt/user/appdata/liquiflux-riptide/{timelines,config,cache}`.
 
 ## Cloudflare Tunnel
 
 In the Cloudflare dashboard: Zero Trust > Networks > Tunnels > your tunnel > Public
 hostnames > Add:
 
-- Subdomain: `xray` (any), your domain
+- Subdomain: `riptide` (any), your domain
 - Service: **HTTP**, URL: **`<unraid-ip>:8090`**
 
 If your `cloudflared` container is on its own Docker network, connect it to the API's network
-and use `liquiflux-xray-api:8090`, e.g. `docker network connect liquiflux-xray-api cloudflared`
-(Compose names that network `liquiflux-xray_xray-api`).
+and use `liquiflux-riptide-api:8090`, e.g. `docker network connect liquiflux-riptide-api cloudflared`
+(Compose names that network `liquiflux-riptide_riptide-api`).
 
-Then on devices away from home, X-Ray Server = `https://xray.yourdomain`. Liquiflux only sends
+Then on devices away from home, Riptide Server = `https://riptide.yourdomain`. Liquiflux only sends
 a Plex sign-in over https (or plain http on your own network), so an `http://` address
 outside your network gets nothing.
 
@@ -180,7 +210,7 @@ Recommended on the Cloudflare side (all free):
   itself too; this stops floods before they reach your house.)
 - Don't put Cloudflare Access in front of this hostname: Liquiflux can't do its login page.
   Plex sign-in is the gate.
-- Set `XRAY_TRUSTED_PROXIES` on the API to your cloudflared container's address.
+- Set `RIPTIDE_TRUSTED_PROXIES` on the API to your cloudflared container's address.
 
 ## Settings
 
@@ -189,44 +219,44 @@ Template fields and `.env` (Compose) use the same names.
 | Setting | Default | What |
 |---|---|---|
 | `PLEX_URL` | (required) | Your Plex server on the LAN, e.g. `http://192.168.1.10:32400` |
-| `XRAY_APPDATA` | (Compose, required) | Folder for timelines, cache, status, packs and the token secret |
-| `MOVIES_PATH`, `XRAY_MAP` | `/mnt/user/movies`, `/movies=/media/movies` | Read films from disk. `XRAY_MAP` is `<Plex's path>=<container path>`, one per movies folder, joined with `;` (e.g. `/movies=/media/movies;/movies4k=/media/movies2`). Films outside every mapped folder are read through Plex (slower, shows as a Plex stream) |
-| `XRAY_ALLOWED_USERS` | everyone with access | Leave empty. Or a comma list of Plex usernames or account ids |
-| `XRAY_OWNER_ONLY` | `0` | `1` = only the Plex server's owner |
-| `XRAY_SESSION_HOURS` | `2` | How long a sign-in lasts (1-168). Removing someone's Plex access cuts them off within this time |
-| `XRAY_LAN_PORT`, `XRAY_PUBLIC_PORT` | `8089`, `8090` | Host ports |
-| `XRAY_TRUSTED_PROXIES` | private ranges | Who may say which address a visitor came from (`Cf-Connecting-Ip`). Set it to cloudflared's address to be strict |
-| `XRAY_LAN_CIDRS` | private ranges + 100.64/10 | Who the LAN port answers |
-| `XRAY_SECTIONS` | `auto` | Movie libraries to scan: `auto` = all, or Plex section ids |
-| `XRAY_INTERVAL_MIN`, `XRAY_BATCH` | `30`, `20` | How often to look for new movies, and how many per round (starting values; the status page's Scan settings override them, as for the next three rows) |
-| `XRAY_HOURS` | empty | Only scan between these hours, e.g. `01-07`; empty = any time |
-| `XRAY_WORKERS`, `XRAY_READERS` | `1`, `3` | Scanner parallelism (1-2 workers suit a GPU shared with Plex) |
-| `XRAY_CPUS`, `XRAY_MEMORY` | `8`, `8g` | Container limits for the scanner (templates: Extra Parameters) |
-| `XRAY_REQUIRE_GPU` | `0` | `1` = stop with an error instead of falling back to the CPU |
+| `RIPTIDE_APPDATA` | (Compose, required) | Folder for timelines, cache, status, packs and the token secret |
+| `MOVIES_PATH`, `RIPTIDE_MAP` | `/mnt/user/movies`, `/movies=/media/movies` | Read films from disk. `RIPTIDE_MAP` is `<Plex's path>=<container path>`, one per movies folder, joined with `;` (e.g. `/movies=/media/movies;/movies4k=/media/movies2`). Films outside every mapped folder are read through Plex (slower, shows as a Plex stream) |
+| `RIPTIDE_ALLOWED_USERS` | everyone with access | Leave empty. Or a comma list of Plex usernames or account ids |
+| `RIPTIDE_OWNER_ONLY` | `0` | `1` = only the Plex server's owner |
+| `RIPTIDE_SESSION_HOURS` | `2` | How long a sign-in lasts (1-168). Removing someone's Plex access cuts them off within this time |
+| `RIPTIDE_LAN_PORT`, `RIPTIDE_PUBLIC_PORT` | `8089`, `8090` | Host ports |
+| `RIPTIDE_TRUSTED_PROXIES` | private ranges | Who may say which address a visitor came from (`Cf-Connecting-Ip`). Set it to cloudflared's address to be strict |
+| `RIPTIDE_LAN_CIDRS` | private ranges + 100.64/10 | Who the LAN port answers |
+| `RIPTIDE_SECTIONS` | `auto` | Movie libraries to scan: `auto` = all, or Plex section ids |
+| `RIPTIDE_INTERVAL_MIN`, `RIPTIDE_BATCH` | `30`, `20` | How often to look for new movies, and how many per round (starting values; the status page's Scan settings override them, as for the next three rows) |
+| `RIPTIDE_HOURS` | empty | Only scan between these hours, e.g. `01-07`; empty = any time |
+| `RIPTIDE_WORKERS`, `RIPTIDE_READERS` | `1`, `3` | Scanner parallelism (1-2 workers suit a GPU shared with Plex) |
+| `RIPTIDE_CPUS`, `RIPTIDE_MEMORY` | `8`, `8g` | Container limits for the scanner (templates: Extra Parameters) |
+| `RIPTIDE_REQUIRE_GPU` | `0` | `1` = stop with an error instead of falling back to the CPU |
 | `NVIDIA_VISIBLE_DEVICES` | `all` | A GPU UUID (`nvidia-smi -L`) to pin one GPU |
-| `XRAY_VERSION` | `latest` | (Compose) image tag, e.g. `0.9.40` |
+| `RIPTIDE_VERSION` | `latest` | (Compose) image tag, e.g. `0.10.0` |
 
 ## How new movies get scanned
 
-Once scanning is on (see step 5), every `XRAY_INTERVAL_MIN` minutes the scanner lists Plex's movie libraries (one request each),
-picks up to `XRAY_BATCH` movies with no timeline that were added over 15 minutes ago (so Plex
+Once scanning is on (see step 5), every `RIPTIDE_INTERVAL_MIN` minutes the scanner lists Plex's movie libraries (one request each),
+picks up to `RIPTIDE_BATCH` movies with no timeline that were added over 15 minutes ago (so Plex
 has matched them), and scans them at low priority, matching faces only against each film's
 own Plex cast list. Animated films are detected from their frames and get the cast list only.
 A film that fails is tried again after 1 h, 2 h, 4 h... up to daily. Once a day, films skipped
 as "nomatch" or "nophotos" are looked at again (rescanned only if Plex's cast for them
-changed, e.g. after you fixed the match). Packs dropped into `appdata/liquiflux-xray/import/`
+changed, e.g. after you fixed the match). Packs dropped into `appdata/liquiflux-riptide/import/`
 are imported within a minute.
 
 `config/overrides.txt` fixes titles the animation check gets wrong:
 `<ratingKey> animated` or `<ratingKey> live`, one per line.
 
-## Packs from X-Ray Desktop
+## Packs from Riptide Desktop
 
-[X-Ray Desktop](https://github.com/Foehammer1987/Liquiflux-xray-ML-PC) is the fast way to scan a whole library: it runs the same
+[Riptide Desktop](https://github.com/Foehammer1987/Liquiflux-riptide-ML-PC) is the fast way to scan a whole library: it runs the same
 scanner on your PC's graphics card (NVIDIA, AMD or Intel, through DirectML) and its
 *Send* button uploads the pack to `http://<server-ip>:8089` for you. Otherwise:
 upload on the web page (LAN, signed in as the owner), or drop the `.xrpack` in
-`appdata/liquiflux-xray/import/`. Results: `import/done/<name>.result.json` or
+`appdata/liquiflux-riptide/import/`. Results: `import/done/<name>.result.json` or
 `import/failed/...`. A pack must be made for this Plex server, by the same scanner version;
 a timeline replaces the server's only when it's newer. Name a pack `*.replace.xrpack` to
 replace regardless.
@@ -250,7 +280,7 @@ replace regardless.
 - **Scanner keeps showing a plex.tv/link code**: enter it at plex.tv/link while signed in
   as the Plex server's owner. Another account is refused (the log says so) and a new code
   appears. Codes are replaced every 14 minutes.
-- **Liquiflux says "Saved, but X-Ray: ..."**: the message is the server's reason. "no access
+- **Liquiflux says "Saved, but Riptide: ..."** (older versions: "Saved, but X-Ray: ..."): the message is the server's reason. "no access
   to this server" means that Plex account isn't shared on this server.
 - **The api log warns "Plex accepts requests from this container without a valid token"**:
   Plex > Settings > Network > "List of IP addresses and networks that are allowed without

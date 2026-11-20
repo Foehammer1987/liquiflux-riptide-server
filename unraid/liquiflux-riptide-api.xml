@@ -1,0 +1,37 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>liquiflux-riptide-api</Name>
+  <Repository>ghcr.io/foehammer1987/liquiflux-riptide-api:latest</Repository>
+  <Registry>https://github.com/Foehammer1987/liquiflux-riptide-server/pkgs/container/liquiflux-riptide-api</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>sh</Shell>
+  <MinVer>6.12.0</MinVer>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Foehammer1987/liquiflux-riptide-server/issues</Support>
+  <Project>https://github.com/Foehammer1987/liquiflux-riptide-server</Project>
+  <Overview>Liquiflux Riptide API: shares Riptide timelines ("who's on screen") with the Liquiflux Plex client. Sign-in is with Plex: anyone your Plex server is shared with gets in, checked live with plex.tv at every sign-in. Two ports: LAN 8089 (also the owner's status page and pack upload) and public 8090 (sign-in and timelines only; point Cloudflare Tunnel here, never at 8089). Why a separate container: this is the only internet-facing part, so it holds no Plex token, no GPU and reads timelines read-only; your Plex token stays in the scanner, which has no ports. Install liquiflux-riptide-scanner too (see the README).</Overview>
+  <Category>MediaServer:Video Tools:Utilities Security:</Category>
+  <WebUI>http://[IP]:[PORT:8089]/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/Foehammer1987/liquiflux-riptide-server/main/unraid/liquiflux-riptide-api.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/Foehammer1987/liquiflux-riptide-server/main/images/liquiflux-riptide.png</Icon>
+  <ExtraParams>--restart=unless-stopped --user 99:100 --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=128 --memory=256m --cpus=1</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Install liquiflux-riptide-scanner as well.</Requires>
+  <Config Name="LAN port" Target="8089" Default="8089" Mode="tcp" Description="Sign-in, timelines, and the owner's status page and pack upload. Answers private addresses only and refuses Cloudflare traffic. Never point a tunnel at it." Type="Port" Display="always" Required="true" Mask="false">8089</Config>
+  <Config Name="Public port" Target="8090" Default="8090" Mode="tcp" Description="Sign-in and timelines only. Point Cloudflare Tunnel (HTTP) at [unraid-ip]:this port." Type="Port" Display="always" Required="true" Mask="false">8090</Config>
+  <Config Name="Plex URL" Target="PLEX_URL" Default="" Mode="" Description="Your Plex server on the LAN, e.g. 192.168.1.10:32400 (http:// is added if you leave it out; use https:// if your Plex needs it)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Timelines" Target="/data/timelines" Default="/mnt/user/appdata/liquiflux-riptide/timelines" Mode="ro" Description="Timelines the scanner writes (read-only here)." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/appdata/liquiflux-riptide/timelines</Config>
+  <Config Name="Status" Target="/data/status" Default="/mnt/user/appdata/liquiflux-riptide/status" Mode="ro" Description="Scanner status (read-only here)." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/liquiflux-riptide/status</Config>
+  <Config Name="Import" Target="/data/import" Default="/mnt/user/appdata/liquiflux-riptide/import" Mode="rw" Description="Uploaded Riptide packs wait here for the scanner." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/liquiflux-riptide/import</Config>
+  <Config Name="Session hours" Target="RIPTIDE_SESSION_HOURS" Default="2" Mode="" Description="How long a sign-in lasts (1-168). Removing someone's Plex access cuts them off within this time." Type="Variable" Display="advanced" Required="false" Mask="false">2</Config>
+  <Config Name="Allowed users" Target="RIPTIDE_ALLOWED_USERS" Default="" Mode="" Description="Leave empty: everyone your Plex server is shared with. Or a comma list of Plex usernames / account ids." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Owner only" Target="RIPTIDE_OWNER_ONLY" Default="0" Mode="" Description="1 = only the Plex server's owner may sign in." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+  <Config Name="Plex server id" Target="PLEX_SERVER_ID" Default="" Mode="" Description="Optional: your Plex machineIdentifier. Empty = asked from Plex at start." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Trusted proxies" Target="RIPTIDE_TRUSTED_PROXIES" Default="" Mode="" Description="Addresses allowed to send Cf-Connecting-Ip. Empty = private ranges. Set it to your cloudflared container's IP to be strict." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="LAN ranges" Target="RIPTIDE_LAN_CIDRS" Default="" Mode="" Description="Who the LAN port answers. Empty = private ranges + 100.64.0.0/10." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+</Container>

@@ -1,4 +1,4 @@
-// Liquiflux X-Ray server: shares the X-Ray scanner's timelines with Liquiflux, to people who
+// Liquiflux Riptide server: shares the Riptide scanner's timelines with Liquiflux, to people who
 // sign in with a Plex account that has access to this Plex server.
 package main
 

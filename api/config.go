@@ -3,15 +3,17 @@ package main
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/netip"
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
-// Version is the X-Ray server's version (it ships with the Liquiflux app of the same number).
-const Version = "0.9.46"
+// Version is the Riptide server's version.
+const Version = "0.10.0"
 
 // Config comes only from the environment, so nothing secret is ever baked into the image.
 type Config struct {
@@ -34,15 +36,15 @@ var defaultPrivate = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/1
 
 func loadConfig(get func(string) string) (Config, error) {
 	c := Config{
-		LANAddr:     envOr(get, "XRAY_LAN_ADDR", ":8089"),
-		PublicAddr:  envOr(get, "XRAY_PUBLIC_ADDR", ":8090"),
-		Timelines:   envOr(get, "XRAY_TIMELINES", "/data/timelines"),
-		ImportDir:   envOr(get, "XRAY_IMPORT", "/data/import"),
-		StatusFile:  envOr(get, "XRAY_STATUS", "/data/status/status.json"),
+		LANAddr:     envOr(get, "LAN_ADDR", ":8089"),
+		PublicAddr:  envOr(get, "PUBLIC_ADDR", ":8090"),
+		Timelines:   envOr(get, "TIMELINES", "/data/timelines"),
+		ImportDir:   envOr(get, "IMPORT", "/data/import"),
+		StatusFile:  envOr(get, "STATUS", "/data/status/status.json"),
 		PlexURL:     strings.TrimRight(strings.TrimSpace(get("PLEX_URL")), "/"),
 		ServerID:    strings.TrimSpace(get("PLEX_SERVER_ID")),
-		OwnerOnly:   get("XRAY_OWNER_ONLY") == "1" || strings.EqualFold(get("XRAY_OWNER_ONLY"), "true"),
-		PMSFallback: !(get("XRAY_PMS_FALLBACK") == "0" || strings.EqualFold(get("XRAY_PMS_FALLBACK"), "false")),
+		OwnerOnly:   setting(get, "OWNER_ONLY") == "1" || strings.EqualFold(setting(get, "OWNER_ONLY"), "true"),
+		PMSFallback: !(setting(get, "PMS_FALLBACK") == "0" || strings.EqualFold(setting(get, "PMS_FALLBACK"), "false")),
 	}
 	if strings.EqualFold(c.ImportDir, "off") {
 		c.ImportDir = ""
@@ -51,23 +53,23 @@ func loadConfig(get func(string) string) (Config, error) {
 		c.PublicAddr = ""
 	}
 	hours := 2
-	if v := get("XRAY_SESSION_HOURS"); v != "" {
+	if v := setting(get, "SESSION_HOURS"); v != "" {
 		n, err := strconv.Atoi(v)
 		if err != nil || n < 1 || n > 168 {
-			return c, errors.New("XRAY_SESSION_HOURS must be 1-168")
+			return c, errors.New("RIPTIDE_SESSION_HOURS must be 1-168")
 		}
 		hours = n
 	}
 	c.SessionTTL = time.Duration(hours) * time.Hour
 	var err error
-	if c.LANNets, err = prefixes(envOr(get, "XRAY_LAN_CIDRS", defaultPrivate+",100.64.0.0/10")); err != nil {
-		return c, fmt.Errorf("XRAY_LAN_CIDRS: %w", err)
+	if c.LANNets, err = prefixes(envOr(get, "LAN_CIDRS", defaultPrivate+",100.64.0.0/10")); err != nil {
+		return c, fmt.Errorf("RIPTIDE_LAN_CIDRS: %w", err)
 	}
-	if c.TrustedProxy, err = prefixes(envOr(get, "XRAY_TRUSTED_PROXIES", defaultPrivate)); err != nil {
-		return c, fmt.Errorf("XRAY_TRUSTED_PROXIES: %w", err)
+	if c.TrustedProxy, err = prefixes(envOr(get, "TRUSTED_PROXIES", defaultPrivate)); err != nil {
+		return c, fmt.Errorf("RIPTIDE_TRUSTED_PROXIES: %w", err)
 	}
 	c.AllowedUsers = map[string]bool{}
-	for _, u := range strings.Split(get("XRAY_ALLOWED_USERS"), ",") {
+	for _, u := range strings.Split(setting(get, "ALLOWED_USERS"), ",") {
 		if u = strings.ToLower(strings.TrimSpace(u)); u != "" {
 			c.AllowedUsers[u] = true
 		}
@@ -90,8 +92,27 @@ func loadConfig(get func(string) string) (Config, error) {
 	return c, nil
 }
 
-func envOr(get func(string) string, k, def string) string {
-	if v := strings.TrimSpace(get(k)); v != "" {
+// setting reads RIPTIDE_<name>, or the X-Ray era's XRAY_<name> when that one is unset, so an
+// install set up before the rename keeps working. The new name wins when both are set. Using an
+// old name logs a one-line notice (once per name).
+func setting(get func(string) string, name string) string {
+	if v := strings.TrimSpace(get("RIPTIDE_" + name)); v != "" {
+		return v
+	}
+	if v := strings.TrimSpace(get("XRAY_" + name)); v != "" {
+		if _, seen := legacyNoticed.LoadOrStore(name, true); !seen {
+			slog.Warn("deprecated setting name, rename it", "old", "XRAY_"+name, "new", "RIPTIDE_"+name)
+		}
+		return v
+	}
+	return ""
+}
+
+var legacyNoticed sync.Map
+
+// envOr is setting with a default for when neither name is set.
+func envOr(get func(string) string, name, def string) string {
+	if v := setting(get, name); v != "" {
 		return v
 	}
 	return def

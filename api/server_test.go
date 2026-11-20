@@ -117,10 +117,10 @@ func newEnv(t *testing.T, extra map[string]string) *env {
 		os.MkdirAll(filepath.Join(dir, d), 0o755)
 	}
 	vars := map[string]string{
-		"PLEX_URL":       f.pms.URL,
-		"XRAY_TIMELINES": filepath.Join(dir, "timelines"),
-		"XRAY_IMPORT":    filepath.Join(dir, "import"),
-		"XRAY_STATUS":    filepath.Join(dir, "status", "status.json"),
+		"PLEX_URL":          f.pms.URL,
+		"RIPTIDE_TIMELINES": filepath.Join(dir, "timelines"),
+		"RIPTIDE_IMPORT":    filepath.Join(dir, "import"),
+		"RIPTIDE_STATUS":    filepath.Join(dir, "status", "status.json"),
 	}
 	for k, v := range extra {
 		vars[k] = v
@@ -260,7 +260,7 @@ func TestServerTokenViaPlex(t *testing.T) {
 		t.Fatalf("server token: %d", code)
 	}
 	// With an allow list, a token without an account can't be checked against it.
-	e2 := newEnv(t, map[string]string{"XRAY_ALLOWED_USERS": "friend"})
+	e2 := newEnv(t, map[string]string{"RIPTIDE_ALLOWED_USERS": "friend"})
 	if _, code := e2.signIn(e2.pub, "servertoken001"); code != 403 {
 		t.Errorf("server token with allow list: %d", code)
 	}
@@ -275,11 +275,11 @@ func TestServerTokenViaPlex(t *testing.T) {
 		t.Errorf("display name matched the allow list: %d", code)
 	}
 	// A Plex Home member has no username; the owner picked their name, so it counts.
-	e4 := newEnv(t, map[string]string{"XRAY_ALLOWED_USERS": "kid"})
+	e4 := newEnv(t, map[string]string{"RIPTIDE_ALLOWED_USERS": "kid"})
 	if _, code := e4.signIn(e4.pub, "homekidtoken01"); code != 200 {
 		t.Errorf("home member by name: %d", code)
 	}
-	e3 := newEnv(t, map[string]string{"XRAY_OWNER_ONLY": "1"})
+	e3 := newEnv(t, map[string]string{"RIPTIDE_OWNER_ONLY": "1"})
 	if _, code := e3.signIn(e3.pub, "friendtoken001"); code != 403 {
 		t.Errorf("owner only, friend: %d", code)
 	}
@@ -290,7 +290,7 @@ func TestBypassDisablesServerTokens(t *testing.T) {
 	f.bypass.Store(true)
 	dir := t.TempDir()
 	cfg, _ := loadConfig(func(k string) string {
-		return map[string]string{"PLEX_URL": f.pms.URL, "XRAY_TIMELINES": dir}[k]
+		return map[string]string{"PLEX_URL": f.pms.URL, "RIPTIDE_TIMELINES": dir}[k]
 	})
 	p := NewPlex(cfg)
 	if err := p.Start(context.Background()); err != nil {
@@ -313,7 +313,7 @@ func TestBypassFailsClosedWhenPlexWasDownAtStart(t *testing.T) {
 	f := newFakePlex(t)
 	f.pmsDown.Store(true)
 	cfg, _ := loadConfig(func(k string) string {
-		return map[string]string{"PLEX_URL": f.pms.URL, "PLEX_SERVER_ID": serverID, "XRAY_TIMELINES": t.TempDir()}[k]
+		return map[string]string{"PLEX_URL": f.pms.URL, "PLEX_SERVER_ID": serverID, "RIPTIDE_TIMELINES": t.TempDir()}[k]
 	})
 	p := NewPlex(cfg)
 	if err := p.Start(context.Background()); err != nil {
@@ -344,7 +344,7 @@ func TestBypassFailsClosedWhenPlexWasDownAtStart(t *testing.T) {
 func TestBypassNoticedAtSignIn(t *testing.T) {
 	f := newFakePlex(t)
 	cfg, _ := loadConfig(func(k string) string {
-		return map[string]string{"PLEX_URL": f.pms.URL, "XRAY_TIMELINES": t.TempDir()}[k]
+		return map[string]string{"PLEX_URL": f.pms.URL, "RIPTIDE_TIMELINES": t.TempDir()}[k]
 	})
 	p := NewPlex(cfg)
 	if err := p.Start(context.Background()); err != nil {
@@ -457,7 +457,7 @@ func TestStrikesLockOut(t *testing.T) {
 }
 
 func TestVisitorAddressOnlyFromTrustedProxy(t *testing.T) {
-	e := newEnv(t, map[string]string{"XRAY_TRUSTED_PROXIES": "172.18.0.5"})
+	e := newEnv(t, map[string]string{"RIPTIDE_TRUSTED_PROXIES": "172.18.0.5"})
 	e.s.auth = NewLimiter(1000, 1000, 100)
 	for i := 0; i < 10; i++ {
 		// Through cloudflared: the visitor's address counts.

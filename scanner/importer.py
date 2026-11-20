@@ -1,4 +1,4 @@
-"""Imports an X-Ray pack (.xrpack, see PACK-FORMAT.md) made by X-Ray Desktop.
+"""Imports a Riptide pack (.xrpack, see PACK-FORMAT.md) made by Riptide Desktop (X-Ray Desktop before 0.2.0).
 
 A pack is untrusted input: it's checked completely (names, sizes, compression ratio, hashes,
 JSON shapes, .npy headers without pickle) into a staging folder next to the destination,
@@ -21,7 +21,12 @@ from pathlib import Path
 
 import numpy as np
 
+# Pack magic. Riptide Desktop keeps writing the X-Ray era's "liquiflux-xray-pack" so that servers
+# from before the rename can still import its packs; "liquiflux-riptide-pack" is accepted too, for
+# when the desktop app switches to it once older servers are gone.
 FORMAT = "liquiflux-xray-pack"
+FORMATS = (FORMAT, "liquiflux-riptide-pack")
+# The scanner id keeps its X-Ray era name: every timeline already made carries it.
 SCANNER = "liquiflux-xray 1"
 
 MAX_PACK = 1 << 30
@@ -193,8 +198,8 @@ def _import(pack: Path, res: Result, server_id, timelines: Path, cache: Path, ov
             man = json.loads(_read(z, names["manifest.json"], MAX_MANIFEST).decode("utf-8"))
         except (UnicodeDecodeError, ValueError) as e:
             raise PackError("manifest.json isn't valid JSON") from e
-        if not isinstance(man, dict) or man.get("format") != FORMAT or man.get("version") != 1:
-            raise PackError("not a v1 X-Ray pack")
+        if not isinstance(man, dict) or man.get("format") not in FORMATS or man.get("version") != 1:
+            raise PackError("not a v1 Riptide pack")
         if man.get("scanner") != SCANNER:
             raise PackError(f"pack is from scanner {str(man.get('scanner'))[:40]!r}, this server runs {SCANNER!r}")
         sid = (man.get("server") or {}).get("machineIdentifier") if isinstance(man.get("server"), dict) else None

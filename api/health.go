@@ -9,9 +9,9 @@ import (
 
 // healthcheck is what Docker's HEALTHCHECK runs (the image has no shell or curl).
 func healthcheck() int {
-	addr := envOr(osGetenv, "XRAY_LAN_ADDR", ":8089")
+	addr := envOr(osGetenv, "LAN_ADDR", ":8089")
 	if strings.EqualFold(addr, "off") || addr == "" {
-		addr = envOr(osGetenv, "XRAY_PUBLIC_ADDR", ":8090")
+		addr = envOr(osGetenv, "PUBLIC_ADDR", ":8090")
 	}
 	host, port, err := net.SplitHostPort(addr)
 	if err != nil {

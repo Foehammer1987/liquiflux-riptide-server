@@ -1,6 +1,6 @@
 # Builds both images and publishes them to GitHub Container Registry:
-#   ghcr.io/<owner>/liquiflux-xray-api:{latest,<VERSION>}
-#   ghcr.io/<owner>/liquiflux-xray-scanner:{latest,<VERSION>}
+#   ghcr.io/<owner>/liquiflux-riptide-api:{latest,<VERSION>}
+#   ghcr.io/<owner>/liquiflux-riptide-scanner:{latest,<VERSION>}
 # Pull requests build only (nothing is pushed). Actions are pinned by commit.
 name: images
 
@@ -28,10 +28,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - name: liquiflux-xray-api
+          - name: liquiflux-riptide-api
             context: api
             file: api/Dockerfile
-          - name: liquiflux-xray-scanner
+          - name: liquiflux-riptide-scanner
             context: .
             file: scanner/Dockerfile
     steps:
@@ -40,7 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Free disk space (the scanner image is ~3 GB)
-        if: matrix.name == 'liquiflux-xray-scanner'
+        if: matrix.name == 'liquiflux-riptide-scanner'
         run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
 
       - name: Image name and version

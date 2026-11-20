@@ -225,8 +225,21 @@ func (s *Server) static(name, ctype string) http.HandlerFunc {
 
 // ---- sign-in ----
 
-const sessionCookie = "xray_session"
-const pinCookie = "xray_pin"
+const sessionCookie = "riptide_session"
+const pinCookie = "riptide_pin"
+
+// The X-Ray era's cookie names, still read so a browser signed in before the rename stays
+// signed in. New cookies only use the names above; signing out clears both.
+const legacySessionCookie = "xray_session"
+const legacyPinCookie = "xray_pin"
+
+// readCookie returns the cookie by its name, or by its X-Ray era name.
+func readCookie(r *http.Request, name, legacy string) (*http.Cookie, error) {
+	if c, err := r.Cookie(name); err == nil {
+		return c, nil
+	}
+	return r.Cookie(legacy)
+}
 
 // readJSON decodes a small JSON body strictly (one object, known fields only).
 func readJSON(w http.ResponseWriter, r *http.Request, max int64, v any) bool {
@@ -284,8 +297,8 @@ func (s *Server) verifyFail(w http.ResponseWriter, r *http.Request, err error) {
 	}
 }
 
-// signIn is for apps (Liquiflux, X-Ray Desktop): they already hold the person's Plex token and
-// swap it for an X-Ray session. The Plex token is checked and then forgotten.
+// signIn is for apps (Liquiflux, Riptide Desktop): they already hold the person's Plex token and
+// swap it for a Riptide session. The Plex token is checked and then forgotten.
 func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	if !s.gate(w, r, s.auth) {
 		return
@@ -310,6 +323,12 @@ func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) cookie(w http.ResponseWriter, r *http.Request, name, value string, maxAge int) {
 	http.SetCookie(w, &http.Cookie{Name: name, Value: value, Path: "/", MaxAge: maxAge, HttpOnly: true, Secure: isHTTPS(r), SameSite: http.SameSiteStrictMode})
+}
+
+// clearPin drops the PIN cookie under both names.
+func (s *Server) clearPin(w http.ResponseWriter, r *http.Request) {
+	s.cookie(w, r, pinCookie, "", -1)
+	s.cookie(w, r, legacyPinCookie, "", -1)
 }
 
 func (s *Server) newPin(w http.ResponseWriter, r *http.Request) {
@@ -338,7 +357,7 @@ func (s *Server) checkPin(w http.ResponseWriter, r *http.Request) {
 		fail(w, 429, "slow down")
 		return
 	}
-	c, err := r.Cookie(pinCookie)
+	c, err := readCookie(r, pinCookie, legacyPinCookie)
 	if err != nil {
 		fail(w, 400, "start the sign-in again")
 		return
@@ -354,7 +373,7 @@ func (s *Server) checkPin(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, errPlexDown) {
 			fail(w, 503, err.Error())
 		} else {
-			s.cookie(w, r, pinCookie, "", -1)
+			s.clearPin(w, r)
 			fail(w, 410, "that sign-in expired; start again")
 		}
 		return
@@ -363,7 +382,7 @@ func (s *Server) checkPin(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]any{"done": false})
 		return
 	}
-	s.cookie(w, r, pinCookie, "", -1)
+	s.clearPin(w, r)
 	u, err := s.plex.Verify(r.Context(), tok)
 	tok = ""
 	if err != nil {
@@ -388,7 +407,7 @@ func (s *Server) session(r *http.Request) (claims, bool) {
 		c, err := s.sessions.Check(strings.TrimSpace(tok))
 		return c, err == nil
 	}
-	ck, err := r.Cookie(sessionCookie)
+	ck, err := readCookie(r, sessionCookie, legacySessionCookie)
 	if err != nil {
 		return claims{}, false
 	}
@@ -404,6 +423,7 @@ func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
 		s.sessions.Revoke(c)
 	}
 	s.cookie(w, r, sessionCookie, "", -1)
+	s.cookie(w, r, legacySessionCookie, "", -1)
 	writeJSON(w, 200, map[string]any{"ok": true})
 }
 

@@ -1,4 +1,4 @@
-"""Liquiflux X-Ray scanner: who's on screen when, for titles on a Plex server.
+"""Liquiflux Riptide scanner: who's on screen when, for titles on a Plex server.
 
 Samples a frame every few seconds, finds the faces in it and matches them against the cast's
 photos (Plex's, plus TMDB's when a TMDB key is given). Each match gets a confidence weight from
@@ -32,6 +32,15 @@ import numpy as np
 import onnxruntime as ort
 import requests
 
+try:
+    from riptide_env import setting as _setting
+except ImportError:  # run on its own, without the rest of the scanner folder
+    def _setting(name: str, default: str = "") -> str:
+        """RIPTIDE_<name>, else the X-Ray era's XRAY_<name>, else default."""
+        return os.environ.get("RIPTIDE_" + name, "").strip() or os.environ.get("XRAY_" + name, "").strip() or default
+
+# The scanner id keeps its X-Ray era name: every timeline and pack already made carries it,
+# and Liquiflux and older servers compare it exactly.
 SCANNER = "liquiflux-xray 1"
 ANIMATED = {"animation", "anime"}
 
@@ -47,8 +56,8 @@ ARCFACE_DST = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.736
 def _fixed(s: ort.InferenceSession) -> bool:
     """DirectML (onnxruntime-directml 1.24) runs these models only at the shapes they were
     exported with: the detector at 640x640, the embedder one face at a time. CPU takes any.
-    XRAY_FIXED=1 forces the fixed-shape path anywhere, to test it."""
-    return "DmlExecutionProvider" in s.get_providers() or os.environ.get("XRAY_FIXED") == "1"
+    RIPTIDE_FIXED=1 (or the old XRAY_FIXED=1) forces the fixed-shape path anywhere, to test it."""
+    return "DmlExecutionProvider" in s.get_providers() or _setting("FIXED") == "1"
 
 
 def _session(path: Path) -> ort.InferenceSession:
@@ -60,10 +69,11 @@ def _session(path: Path) -> ort.InferenceSession:
     if "DmlExecutionProvider" in available:
         so.enable_mem_pattern = False
         so.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
-        # Which graphics adapter: XRAY_GPU, else 0. Asking DirectML for its "high performance"
-        # adapter can pick integrated graphics on a PC that has both; set XRAY_GPU to choose.
+        # Which graphics adapter: RIPTIDE_GPU (or the old XRAY_GPU), else 0. Asking DirectML for
+        # its "high performance"
+        # adapter can pick integrated graphics on a PC that has both; set RIPTIDE_GPU to choose.
         # Check Task Manager's GPU graphs on a new PC.
-        opts = {"device_id": os.environ.get("XRAY_GPU", "0")}
+        opts = {"device_id": _setting("GPU", "0")}
         try:
             return ort.InferenceSession(str(path), so, providers=[("DmlExecutionProvider", opts), "CPUExecutionProvider"])
         except Exception as e:  # noqa: BLE001 - an older onnxruntime without those options
@@ -1056,11 +1066,11 @@ class Scanner:
 
 
 def main(argv=None):
-    ap = argparse.ArgumentParser(description="Liquiflux X-Ray scanner")
+    ap = argparse.ArgumentParser(description="Liquiflux Riptide scanner")
     ap.add_argument("--plex", default=os.environ.get("PLEX_URL"), help="Plex server address (or PLEX_URL)")
     ap.add_argument("--token", default=os.environ.get("PLEX_TOKEN"), help="Plex token (or PLEX_TOKEN, or a plex-token.txt next to this script)")
     ap.add_argument("--tmdb", default=os.environ.get("TMDB_API_KEY"), help="TMDB v3 API key for extra actor photos (or TMDB_API_KEY)")
-    ap.add_argument("--out", required=True, type=Path, help="folder the timelines go to (the one Liquiflux's X-Ray server shares)")
+    ap.add_argument("--out", required=True, type=Path, help="folder the timelines go to (the one Liquiflux's Riptide server shares)")
     ap.add_argument("--models", type=Path, default=Path(__file__).with_name("models"), help="folder with det_10g.onnx and w600k_r50.onnx")
     ap.add_argument("--cache", type=Path, default=Path(__file__).with_name("cache"))
     ap.add_argument("--item", action="append", default=[], help="a Plex ratingKey to scan (repeatable)")

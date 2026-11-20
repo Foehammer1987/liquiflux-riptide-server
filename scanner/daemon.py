@@ -1,7 +1,7 @@
-"""Liquiflux X-Ray scanner service for Unraid.
+"""Liquiflux Riptide scanner service for Unraid.
 
-Every XRAY_INTERVAL_MIN minutes: import any .xrpack dropped in /data/import, then scan
-movies Plex has added that have no timeline yet, on the GPU (the round-7 xray_scan.py,
+Every RIPTIDE_INTERVAL_MIN minutes: import any .xrpack dropped in /data/import, then scan
+movies Plex has added that have no timeline yet, on the GPU (the round-7 riptide_scan.py,
 unchanged). No ports: it talks to nothing but your Plex server (and TMDB if you give it a key).
 """
 
@@ -21,9 +21,10 @@ from pathlib import Path
 import requests
 
 import importer
+from riptide_env import setting
 
 APP = Path(__file__).resolve().parent
-DATA = Path(os.environ.get("XRAY_DATA", "/data"))
+DATA = Path(setting("DATA", "/data"))
 TIMELINES = DATA / "timelines"
 CACHE = DATA / "cache"
 IMPORT = DATA / "import"
@@ -35,7 +36,7 @@ SETTINGS = DATA / "config" / "settings.json"
 SETTINGS_REQUEST = IMPORT / "settings.request.json"  # written by the API (owner, LAN page)
 CLIENT_ID = DATA / "config" / "client_id"
 PLEX_TV = "https://plex.tv"
-MODELS = Path(os.environ.get("XRAY_MODELS", "/models"))
+MODELS = Path(setting("MODELS", "/models"))
 
 stopping = False
 
@@ -45,8 +46,9 @@ def log(*a) -> None:
 
 
 def env_int(name: str, default: int, lo: int, hi: int) -> int:
+    """RIPTIDE_<name> (or the old XRAY_<name>) as a number from lo to hi."""
     try:
-        v = int(os.environ.get(name, default))
+        v = int(setting(name, str(default)))
     except ValueError:
         v = default
     return max(lo, min(hi, v))
@@ -157,12 +159,12 @@ def in_hours(hours: str, now: time.struct_time | None = None) -> bool:
     return a <= h < b if a < b else (h >= a or h < b) if a != b else True
 
 
-VERSION = "0.9.46"
+VERSION = "0.10.0"
 
 
 class Service:
     def __init__(self):
-        log("Liquiflux X-Ray scanner", VERSION)
+        log("Liquiflux Riptide scanner", VERSION)
         self.plex_url = os.environ.get("PLEX_URL", "").strip().rstrip("/")
         if self.plex_url and "://" not in self.plex_url:
             self.plex_url = "http://" + self.plex_url  # "192.168.1.10:32400" is what people type
@@ -174,14 +176,14 @@ class Service:
         self.linked = False
         self.plex = Plex(self.plex_url, "")
         self.tmdb = secret("tmdb_key", "TMDB_KEY_FILE")
-        self.defaults = {"scanning": False, "workers": env_int("XRAY_WORKERS", 1, 1, 8), "readers": env_int("XRAY_READERS", 3, 1, 8),
-                         "batch": env_int("XRAY_BATCH", 20, 1, 500), "intervalMin": env_int("XRAY_INTERVAL_MIN", 30, 5, 1440),
-                         "hours": os.environ.get("XRAY_HOURS", "").strip() if HOURS_RE.match(os.environ.get("XRAY_HOURS", "").strip()) else ""}
+        self.defaults = {"scanning": False, "workers": env_int("WORKERS", 1, 1, 8), "readers": env_int("READERS", 3, 1, 8),
+                         "batch": env_int("BATCH", 20, 1, 500), "intervalMin": env_int("INTERVAL_MIN", 30, 5, 1440),
+                         "hours": setting("HOURS") if HOURS_RE.match(setting("HOURS")) else ""}
         self.settings = dict(self.defaults)
-        self.settle = env_int("XRAY_SETTLE_MIN", 15, 0, 1440) * 60
-        self.sections = [s.strip() for s in os.environ.get("XRAY_SECTIONS", "auto").split(",") if s.strip()]
-        self.maps = [m.strip() for m in os.environ.get("XRAY_MAP", "").split(";") if "=" in m]
-        self.require_gpu = os.environ.get("XRAY_REQUIRE_GPU", "0") in ("1", "true", "yes")
+        self.settle = env_int("SETTLE_MIN", 15, 0, 1440) * 60
+        self.sections = [s.strip() for s in setting("SECTIONS", "auto").split(",") if s.strip()]
+        self.maps = [m.strip() for m in setting("MAP").split(";") if "=" in m]
+        self.require_gpu = setting("REQUIRE_GPU", "0").lower() in ("1", "true", "yes")
         self.status = {"state": "starting", "version": VERSION}
         self.state = self._load_state()
         self.server_id = ""
@@ -201,8 +203,8 @@ class Service:
 
     # ---- Plex token ----
     def _plex_tv(self, method: str, path: str, token: str = "", **kw):
-        h = {"Accept": "application/json", "X-Plex-Product": "Liquiflux X-Ray scanner", "X-Plex-Version": VERSION,
-             "X-Plex-Client-Identifier": self.client_id, "X-Plex-Device-Name": "Liquiflux X-Ray scanner"}
+        h = {"Accept": "application/json", "X-Plex-Product": "Liquiflux Riptide scanner", "X-Plex-Version": VERSION,
+             "X-Plex-Client-Identifier": self.client_id, "X-Plex-Device-Name": "Liquiflux Riptide scanner"}
         if token:
             h["X-Plex-Token"] = token
         r = requests.request(method, PLEX_TV + path, headers=h, timeout=15, allow_redirects=False, **kw)
@@ -302,7 +304,7 @@ class Service:
         self.status["gpu"] = gpu_check()
         log("GPU:", self.status["gpu"])
         if self.require_gpu and not self.status["gpu"].startswith("CUDA"):
-            self.status.update(state="error", message="XRAY_REQUIRE_GPU is on and CUDA isn't working")
+            self.status.update(state="error", message="RIPTIDE_REQUIRE_GPU is on and CUDA isn't working")
             self.save()
             sys.exit(3)
         while not stopping:
@@ -447,7 +449,7 @@ class Service:
     def _scan(self, keys: list[str], queue: int) -> None:
         if not keys:
             return
-        cmd = [sys.executable, "-I", str(APP / "xray_scan.py"), "--plex", self.plex_url, "--out", str(TIMELINES), "--cache", str(CACHE), "--models", str(MODELS), "--overrides", str(OVERRIDES), "--workers", str(self.settings["workers"]), "--readers", str(self.settings["readers"])]
+        cmd = [sys.executable, "-I", str(APP / "riptide_scan.py"), "--plex", self.plex_url, "--out", str(TIMELINES), "--cache", str(CACHE), "--models", str(MODELS), "--overrides", str(OVERRIDES), "--workers", str(self.settings["workers"]), "--readers", str(self.settings["readers"])]
         for m in self.maps:
             cmd += ["--map", m]
         for k in keys:

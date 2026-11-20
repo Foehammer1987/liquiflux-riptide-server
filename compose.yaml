@@ -1,10 +1,12 @@
-# Liquiflux X-Ray server for Unraid. Two containers that share nothing but files:
-#   xray-api      internet-facing (through your Cloudflare Tunnel). No Plex token, no GPU,
-#                 timelines read-only. Static Go binary on distroless, no shell.
-#   xray-scanner  no ports at all. Holds the Plex token (as a Docker secret), uses the GPU,
-#                 writes timelines, imports .xrpack packs.
+# Liquiflux Riptide server for Unraid. Two containers that share nothing but files:
+#   riptide-api      internet-facing (through your Cloudflare Tunnel). No Plex token, no GPU,
+#                    timelines read-only. Static Go binary on distroless, no shell.
+#   riptide-scanner  no ports at all. Holds the Plex token (as a Docker secret), uses the GPU,
+#                    writes timelines, imports .xrpack packs.
 # Settings live in .env next to this file (copy .env.example). See README.md and SECURITY.md.
-name: liquiflux-xray
+# A .env from before the rename (XRAY_* names) still works: every setting falls back to its
+# XRAY_* name when the RIPTIDE_* one is unset.
+name: liquiflux-riptide
 
 x-hardening: &hardening
   restart: unless-stopped
@@ -17,78 +19,78 @@ x-hardening: &hardening
     options: { max-size: "10m", max-file: "3" }
 
 services:
-  xray-api:
+  riptide-api:
     <<: *hardening
-    image: ghcr.io/foehammer1987/liquiflux-xray-api:${XRAY_VERSION:-latest}
+    image: ghcr.io/foehammer1987/liquiflux-riptide-api:${RIPTIDE_VERSION:-${XRAY_VERSION:-latest}}
     build: ./api              # used only if the image can't be pulled, or with --build
-    container_name: liquiflux-xray-api
+    container_name: liquiflux-riptide-api
     pids_limit: 128
     mem_limit: 256m
     cpus: 1.0
     environment:
       PLEX_URL: ${PLEX_URL:?set PLEX_URL in .env}
       PLEX_SERVER_ID: ${PLEX_SERVER_ID:-}
-      XRAY_ALLOWED_USERS: ${XRAY_ALLOWED_USERS:-}
-      XRAY_OWNER_ONLY: ${XRAY_OWNER_ONLY:-0}
-      XRAY_SESSION_HOURS: ${XRAY_SESSION_HOURS:-2}
-      XRAY_TRUSTED_PROXIES: ${XRAY_TRUSTED_PROXIES:-}
-      XRAY_LAN_CIDRS: ${XRAY_LAN_CIDRS:-}
+      RIPTIDE_ALLOWED_USERS: ${RIPTIDE_ALLOWED_USERS:-${XRAY_ALLOWED_USERS:-}}
+      RIPTIDE_OWNER_ONLY: ${RIPTIDE_OWNER_ONLY:-${XRAY_OWNER_ONLY:-0}}
+      RIPTIDE_SESSION_HOURS: ${RIPTIDE_SESSION_HOURS:-${XRAY_SESSION_HOURS:-2}}
+      RIPTIDE_TRUSTED_PROXIES: ${RIPTIDE_TRUSTED_PROXIES:-${XRAY_TRUSTED_PROXIES:-}}
+      RIPTIDE_LAN_CIDRS: ${RIPTIDE_LAN_CIDRS:-${XRAY_LAN_CIDRS:-}}
     ports:
       # LAN port: sign-in, timelines, and the owner's status page and pack upload.
       # NEVER point Cloudflare Tunnel at this one (it refuses tunnel traffic anyway).
-      - "${XRAY_LAN_PORT:-8089}:8089"
+      - "${RIPTIDE_LAN_PORT:-${XRAY_LAN_PORT:-8089}}:8089"
       # Public port: sign-in and timelines only. Point Cloudflare Tunnel here.
-      - "${XRAY_PUBLIC_PORT:-8090}:8090"
+      - "${RIPTIDE_PUBLIC_PORT:-${XRAY_PUBLIC_PORT:-8090}}:8090"
     volumes:
-      - ${XRAY_APPDATA:?set XRAY_APPDATA in .env}/timelines:/data/timelines:ro
-      - ${XRAY_APPDATA}/status:/data/status:ro
-      - ${XRAY_APPDATA}/import:/data/import
-    networks: [xray-api]
+      - ${RIPTIDE_APPDATA:-${XRAY_APPDATA:?set RIPTIDE_APPDATA in .env}}/timelines:/data/timelines:ro
+      - ${RIPTIDE_APPDATA:-${XRAY_APPDATA}}/status:/data/status:ro
+      - ${RIPTIDE_APPDATA:-${XRAY_APPDATA}}/import:/data/import
+    networks: [riptide-api]
 
-  xray-scanner:
+  riptide-scanner:
     <<: *hardening
-    image: ghcr.io/foehammer1987/liquiflux-xray-scanner:${XRAY_VERSION:-latest}
+    image: ghcr.io/foehammer1987/liquiflux-riptide-scanner:${RIPTIDE_VERSION:-${XRAY_VERSION:-latest}}
     build:                    # used only if the image can't be pulled, or with --build
       context: .
       dockerfile: scanner/Dockerfile
-    container_name: liquiflux-xray-scanner
+    container_name: liquiflux-riptide-scanner
     runtime: nvidia           # Unraid's Nvidia Driver plugin; shares the GPU with Plex
     pids_limit: 512
-    mem_limit: ${XRAY_MEMORY:-8g}
-    cpus: ${XRAY_CPUS:-8}
+    mem_limit: ${RIPTIDE_MEMORY:-${XRAY_MEMORY:-8g}}
+    cpus: ${RIPTIDE_CPUS:-${XRAY_CPUS:-8}}
     tmpfs:
       - /tmp:size=512m,mode=1777,noexec,nosuid,nodev
     environment:
       PLEX_URL: ${PLEX_URL}
       NVIDIA_VISIBLE_DEVICES: ${NVIDIA_VISIBLE_DEVICES:-all}
       NVIDIA_DRIVER_CAPABILITIES: compute,utility
-      XRAY_SECTIONS: ${XRAY_SECTIONS:-auto}
-      XRAY_MAP: ${XRAY_MAP:-}
-      XRAY_INTERVAL_MIN: ${XRAY_INTERVAL_MIN:-30}
-      XRAY_BATCH: ${XRAY_BATCH:-20}
-      XRAY_HOURS: ${XRAY_HOURS:-}
-      XRAY_WORKERS: ${XRAY_WORKERS:-1}
-      XRAY_READERS: ${XRAY_READERS:-3}
-      XRAY_REQUIRE_GPU: ${XRAY_REQUIRE_GPU:-0}
+      RIPTIDE_SECTIONS: ${RIPTIDE_SECTIONS:-${XRAY_SECTIONS:-auto}}
+      RIPTIDE_MAP: ${RIPTIDE_MAP:-${XRAY_MAP:-}}
+      RIPTIDE_INTERVAL_MIN: ${RIPTIDE_INTERVAL_MIN:-${XRAY_INTERVAL_MIN:-30}}
+      RIPTIDE_BATCH: ${RIPTIDE_BATCH:-${XRAY_BATCH:-20}}
+      RIPTIDE_HOURS: ${RIPTIDE_HOURS:-${XRAY_HOURS:-}}
+      RIPTIDE_WORKERS: ${RIPTIDE_WORKERS:-${XRAY_WORKERS:-1}}
+      RIPTIDE_READERS: ${RIPTIDE_READERS:-${XRAY_READERS:-3}}
+      RIPTIDE_REQUIRE_GPU: ${RIPTIDE_REQUIRE_GPU:-${XRAY_REQUIRE_GPU:-0}}
     secrets: [plex_token]
     volumes:
-      - ${XRAY_APPDATA}/timelines:/data/timelines
-      - ${XRAY_APPDATA}/status:/data/status
-      - ${XRAY_APPDATA}/import:/data/import
-      - ${XRAY_APPDATA}/cache:/data/cache
-      - ${XRAY_APPDATA}/config:/data/config
+      - ${RIPTIDE_APPDATA:-${XRAY_APPDATA}}/timelines:/data/timelines
+      - ${RIPTIDE_APPDATA:-${XRAY_APPDATA}}/status:/data/status
+      - ${RIPTIDE_APPDATA:-${XRAY_APPDATA}}/import:/data/import
+      - ${RIPTIDE_APPDATA:-${XRAY_APPDATA}}/cache:/data/cache
+      - ${RIPTIDE_APPDATA:-${XRAY_APPDATA}}/config:/data/config
       # Your movies, read-only, so films are read from disk instead of through Plex.
-      # Container path must match XRAY_MAP's right-hand side.
+      # Container path must match RIPTIDE_MAP's right-hand side.
       - ${MOVIES_PATH:-/mnt/user/movies}:/media/movies:ro
-      # More movies folders: one line each, then add each to XRAY_MAP in .env, e.g.
-      #   XRAY_MAP=/movies=/media/movies;/movies4k=/media/movies2
+      # More movies folders: one line each, then add each to RIPTIDE_MAP in .env, e.g.
+      #   RIPTIDE_MAP=/movies=/media/movies;/movies4k=/media/movies2
       # - /mnt/user/movies4k:/media/movies2:ro
-    networks: [xray-scanner]
+    networks: [riptide-scanner]
 
 secrets:
   plex_token:
-    file: ${XRAY_APPDATA}/secrets/plex_token
+    file: ${RIPTIDE_APPDATA:-${XRAY_APPDATA}}/secrets/plex_token
 
 networks:
-  xray-api: {}
-  xray-scanner: {}
+  riptide-api: {}
+  riptide-scanner: {}

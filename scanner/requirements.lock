@@ -1,4 +1,4 @@
-# X-Ray scanner container, Linux x86_64, Python 3.13. Every package pinned with its sha256
+# Riptide scanner container, Linux x86_64, Python 3.13. Every package pinned with its sha256
 # (pip install --require-hashes --no-deps), resolved from PyPI on 2026-11-01. Why these:
 # - onnxruntime-gpu 1.26.0 is the newest build for CUDA 12 (1.27+ are CUDA 13 only, which has
 #   no Pascal support). Its CUDA 12.8 build has sm_60 code, which runs on the GTX 1070 (sm_61).

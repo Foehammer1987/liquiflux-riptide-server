@@ -1,4 +1,4 @@
-module liquiflux.local/xray-api
+module liquiflux.local/riptide-api
 
 go 1.27
 

@@ -1,0 +1,45 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>liquiflux-riptide-scanner</Name>
+  <Repository>ghcr.io/foehammer1987/liquiflux-riptide-scanner:latest</Repository>
+  <Registry>https://github.com/Foehammer1987/liquiflux-riptide-server/pkgs/container/liquiflux-riptide-scanner</Registry>
+  <Network>bridge</Network>
+  <MyIP/>
+  <Shell>bash</Shell>
+  <MinVer>6.12.0</MinVer>
+  <Privileged>false</Privileged>
+  <Support>https://github.com/Foehammer1987/liquiflux-riptide-server/issues</Support>
+  <Project>https://github.com/Foehammer1987/liquiflux-riptide-server</Project>
+  <Overview>Liquiflux Riptide scanner (its WebUI link opens the status page served by liquiflux-riptide-api on port 8089; the scanner itself has no ports, on purpose). After linking it waits for you: upload a pack or press Start scanning on that page. finds movies Plex adds, works out which cast members are on screen when (face matching against each film's own Plex cast list) on your NVIDIA GPU, and writes timelines for liquiflux-riptide-api. Also imports .xrpack packs. Has no ports: it is kept apart from the internet-facing API on purpose, so a bug there can never reach your Plex token. Needs the Nvidia Driver plugin (falls back to the CPU, slowly, without it). Signs in to Plex with a plex.tv/link code shown in its log on first start (owner account only); the token is kept in a file only this container can read, never in its settings or logs. First pull is about 3 GB.</Overview>
+  <Category>MediaServer:Video Tools:Utilities</Category>
+  <WebUI>http://[IP]:8089/</WebUI>
+  <TemplateURL>https://raw.githubusercontent.com/Foehammer1987/liquiflux-riptide-server/main/unraid/liquiflux-riptide-scanner.xml</TemplateURL>
+  <Icon>https://raw.githubusercontent.com/Foehammer1987/liquiflux-riptide-server/main/images/liquiflux-riptide.png</Icon>
+  <ExtraParams>--restart=unless-stopped --runtime=nvidia --user 99:100 --read-only --cap-drop=ALL --security-opt=no-new-privileges:true --pids-limit=512 --memory=8g --cpus=8 --tmpfs /tmp:size=512m,mode=1777,noexec,nosuid,nodev</ExtraParams>
+  <PostArgs/>
+  <CPUset/>
+  <DateInstalled/>
+  <DonateText/>
+  <DonateLink/>
+  <Requires>Nvidia Driver plugin (no NVIDIA GPU: remove --runtime=nvidia from Extra Parameters). Install liquiflux-riptide-api as well. After the first start, open the log and enter the code at plex.tv/link.</Requires>
+  <Config Name="Plex URL" Target="PLEX_URL" Default="" Mode="" Description="Your Plex server on the LAN, e.g. 192.168.1.10:32400 (http:// is added if you leave it out; use https:// if your Plex needs it)." Type="Variable" Display="always" Required="true" Mask="false"></Config>
+  <Config Name="Plex token file" Target="/run/secrets/plex_token" Default="" Mode="ro" Description="Leave empty: on first start the log (and the status page on port 8089) shows a plex.tv/link code; enter it signed in as the server owner. Optional instead: the file unraid-setup.sh writes, e.g. /mnt/user/appdata/liquiflux-riptide/secrets/plex_token (run the script first)." Type="Path" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Movies" Target="/media/movies" Default="/mnt/user/movies" Mode="ro" Description="Your movies share, read-only. More than one movies folder? Use Movies 2 and Movies 3 too (or Add another Path, to /media/movies4 and so on), and add each to Path map." Type="Path" Display="always" Required="true" Mask="false">/mnt/user/movies</Config>
+  <Config Name="Movies 2" Target="/media/movies2" Default="" Mode="ro" Description="Optional second movies folder, read-only. Add it to Path map as [path Plex uses]=/media/movies2. Leave empty if you have one." Type="Path" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Movies 3" Target="/media/movies3" Default="" Mode="ro" Description="Optional third movies folder, read-only. Add it to Path map as [path Plex uses]=/media/movies3. Leave empty if you don't need it." Type="Path" Display="always" Required="false" Mask="false"></Config>
+  <Config Name="Path map" Target="RIPTIDE_MAP" Default="/movies=/media/movies" Mode="" Description="[path Plex uses]=[container path], one per movies folder, joined with ;  e.g. /movies=/media/movies;/movies4k=/media/movies2. Check a movie in Plex: Get Info, View XML, Part file=. Films in no mapped folder are read through Plex (slower)." Type="Variable" Display="always" Required="false" Mask="false">/movies=/media/movies</Config>
+  <Config Name="Timelines" Target="/data/timelines" Default="/mnt/user/appdata/liquiflux-riptide/timelines" Mode="rw" Description="Where timelines are written." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/liquiflux-riptide/timelines</Config>
+  <Config Name="Status" Target="/data/status" Default="/mnt/user/appdata/liquiflux-riptide/status" Mode="rw" Description="Scanner status for the API's status page." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/liquiflux-riptide/status</Config>
+  <Config Name="Import" Target="/data/import" Default="/mnt/user/appdata/liquiflux-riptide/import" Mode="rw" Description="Drop .xrpack packs here." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/liquiflux-riptide/import</Config>
+  <Config Name="Cache" Target="/data/cache" Default="/mnt/user/appdata/liquiflux-riptide/cache" Mode="rw" Description="Actor photo embeddings and scan state." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/liquiflux-riptide/cache</Config>
+  <Config Name="Config" Target="/data/config" Default="/mnt/user/appdata/liquiflux-riptide/config" Mode="rw" Description="overrides.txt lives here." Type="Path" Display="advanced" Required="true" Mask="false">/mnt/user/appdata/liquiflux-riptide/config</Config>
+  <Config Name="GPU" Target="NVIDIA_VISIBLE_DEVICES" Default="all" Mode="" Description="all, or one GPU's UUID from nvidia-smi -L." Type="Variable" Display="always" Required="false" Mask="false">all</Config>
+  <Config Name="NVIDIA capabilities" Target="NVIDIA_DRIVER_CAPABILITIES" Default="compute,utility" Mode="" Description="Leave as is." Type="Variable" Display="advanced" Required="false" Mask="false">compute,utility</Config>
+  <Config Name="Libraries" Target="RIPTIDE_SECTIONS" Default="auto" Mode="" Description="auto = every movie library, or a comma list of Plex section ids." Type="Variable" Display="advanced" Required="false" Mask="false">auto</Config>
+  <Config Name="Check interval (min)" Target="RIPTIDE_INTERVAL_MIN" Default="30" Mode="" Description="How often to look for new movies. Starting value; the status page's Scan settings override it." Type="Variable" Display="advanced" Required="false" Mask="false">30</Config>
+  <Config Name="Batch size" Target="RIPTIDE_BATCH" Default="20" Mode="" Description="Most new movies scanned per check. Starting value; the status page's Scan settings override it." Type="Variable" Display="advanced" Required="false" Mask="false">20</Config>
+  <Config Name="Workers" Target="RIPTIDE_WORKERS" Default="1" Mode="" Description="Films scanned at once. 1-2 suits a GPU shared with Plex transcoding. Starting value; the status page's Scan settings override it." Type="Variable" Display="advanced" Required="false" Mask="false">1</Config>
+  <Config Name="Readers" Target="RIPTIDE_READERS" Default="3" Mode="" Description="Video decode threads per film. Starting value; the status page's Scan settings override it." Type="Variable" Display="advanced" Required="false" Mask="false">3</Config>
+  <Config Name="Scan hours" Target="RIPTIDE_HOURS" Default="" Mode="" Description="Starting value: empty = any time, or e.g. 01-07 to scan only from 01:00 to 07:00. The status page's Scan settings override it." Type="Variable" Display="advanced" Required="false" Mask="false"></Config>
+  <Config Name="Require GPU" Target="RIPTIDE_REQUIRE_GPU" Default="0" Mode="" Description="1 = stop with an error if CUDA doesn't work, instead of scanning slowly on the CPU." Type="Variable" Display="advanced" Required="false" Mask="false">0</Config>
+</Container>

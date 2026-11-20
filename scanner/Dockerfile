@@ -1,4 +1,4 @@
-# Liquiflux X-Ray scanner for Unraid (NVIDIA GPU through the NVIDIA container runtime).
+# Liquiflux Riptide scanner for Unraid (NVIDIA GPU through the NVIDIA container runtime).
 # Build from the repository root: docker build -f scanner/Dockerfile .
 # Base image pinned by digest; Python packages pinned by sha256 (requirements.lock).
 FROM python:3.13-slim-trixie@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c97cac915fd88ded1d86bb AS build
@@ -16,7 +16,7 @@ FROM python:3.13-slim-trixie@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c9
 RUN pip uninstall -y pip setuptools wheel 2>/dev/null; rm -rf /root/.cache
 COPY --from=build /opt/venv /opt/venv
 COPY --from=build /models /models
-COPY --chmod=0755 scanner/xray_scan.py scanner/overrides.txt scanner/daemon.py scanner/importer.py /app/
+COPY --chmod=0755 scanner/riptide_scan.py scanner/riptide_env.py scanner/overrides.txt scanner/daemon.py scanner/importer.py /app/
 ENV PATH=/opt/venv/bin:/usr/local/bin:/usr/bin:/bin \
     PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp \
     ORT_DISABLE_TELEMETRY=1 \

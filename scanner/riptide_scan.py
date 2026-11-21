@@ -956,11 +956,41 @@ class Scanner:
                 h = round(frame.height * width / frame.width / 2) * 2
                 yield at, frame.reformat(width=width, height=h, format="bgr24").to_ndarray()
 
+    def _hwaccel(self):
+        """Video decoding on the graphics card (RIPTIDE_HWDEC): "auto" (the default) is D3D11VA
+        on Windows and none elsewhere (in the Unraid container, cuda decodes on the NVIDIA card); or
+        a device type such as d3d11va, cuda, vaapi; "none" decodes on the CPU. Rev 2 decodes many
+        more frames than keyframes alone, and a 4K HEVC film decoded on the CPU kept an 8-core
+        CPU at 100% at about 17 frames a second (D3D11VA on an RX 9070 XT: 62). Formats the card
+        can't decode fall back to the CPU by themselves."""
+        want = (_setting("HWDEC", "auto") or "auto").lower()
+        if want == "auto":
+            want = "d3d11va" if sys.platform == "win32" else "none"
+        if want == "none":
+            return None
+        try:
+            from av.codec.hwaccel import HWAccel, hwdevices_available
+        except ImportError:
+            return None
+        if want not in hwdevices_available():
+            return None
+        device = (_setting("GPU") or None) if want in ("d3d11va", "dxva2", "d3d12va", "cuda") else None
+        return HWAccel(device_type=want, device=device, allow_software_fallback=True)
+
     def _open(self, src: str):
         """Opens the film, waiting out a Plex restart the way Plex.get does."""
         wait = 5
+        hw = self._hwaccel() if self.decode != "key" else None
         for n in range(9):
             try:
+                if hw is not None:
+                    try:
+                        return av.open(src, options=self.plex.av_options(src), hwaccel=hw)
+                    except (av.error.FFmpegError, OSError, ValueError, TypeError) as e:
+                        if any(k in str(e) for k in ("5XX", "Connection refused", "timed out", "Server returned 5")):
+                            raise
+                        print(f"  hardware decoding not available ({redact(e)[:80]}); decoding on the CPU")
+                        hw = None
                 return av.open(src, options=self.plex.av_options(src))
             except (av.error.FFmpegError, OSError) as e:
                 text = str(e)

@@ -235,6 +235,7 @@ Template fields and `.env` (Compose) use the same names.
 | `RIPTIDE_REQUIRE_GPU` | `0` | `1` = stop with an error instead of falling back to the CPU |
 | `NVIDIA_VISIBLE_DEVICES` | `all` | A GPU UUID (`nvidia-smi -L`) to pin one GPU |
 | `RIPTIDE_REDO` | empty | `weak` = after new films, rescan films scanned before scanner rev 2 (0.10.1) that read under 70% of their frames; `old` = all of them. Resumable |
+| `RIPTIDE_HWDEC` | `none` here | `cuda` = decode the video on the NVIDIA card (much faster for 4K HEVC; formats it can't decode fall back to the CPU) |
 | `RIPTIDE_DECODE` | `ref` | Which frames are decoded: `ref` (the frame at each sample time, skipping only throwaway B-frames), `all`, or `key` (keyframes only, the pre-0.10.1 behaviour: cheaper, but thin where keyframes are far apart) |
 | TMDB key | none | **Recommended.** A file holding a TMDB API key (v3) or read access token (v4), mounted read-only at `/run/secrets/tmdb_key` (or set `TMDB_KEY_FILE` to its path). Gives up to 8 photos per actor instead of Plex's one: noticeably better matches. Unraid: Add another Path, container path `/run/secrets/tmdb_key`, host path e.g. `/mnt/user/appdata/liquiflux-riptide/secrets/tmdb_key`, read only. Free key at themoviedb.org/settings/api |
 | `RIPTIDE_VERSION` | `latest` | (Compose) image tag, e.g. `0.10.0` |

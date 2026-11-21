@@ -9,6 +9,8 @@ Liquiflux (including Samsung 1.0.16 and Roku) reads them as before.
   keyframes are 5-10 s apart were looked at every 5-10 s instead of every 2.5 s (half the library
   read under 50% of its planned frames). It now decodes the reference frames and takes the one at
   each sample time (`RIPTIDE_DECODE=ref`; `all` decodes every frame, `key` is the old behaviour).
+- `RIPTIDE_HWDEC=cuda` decodes the video on the NVIDIA card: decoding every reference frame
+  of a 4K HEVC film on the CPU is slow.
 - **Several photos per actor with a TMDB key.** Found through the film's own TMDB credits (no
   mix-ups between actors with the same name), up to 8 per actor, group shots left out, photos that
   disagree with the rest dropped, and their average used as one more reference. A TMDB set that

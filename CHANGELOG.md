@@ -28,6 +28,10 @@ Liquiflux (including Samsung 1.0.16 and Roku) reads them as before.
   longer count for less (the pose estimate read faces in helmets as side-on). Someone is named
   10-17 points more of the runtime; in 48 hand-checked frames of The Martian, one more frame
   was wrongly tagged. Names linger a little over cutaways and reverse shots in dialogue.
+- **Weaker faces kept for later.** The detector now keeps faces down to a score of 0.3
+  (helmets, profiles, blur, dark scenes) in the face sidecar, with their signature and
+  landmarks. Only faces from 0.5 are named, as before, so timelines are unchanged;
+  `--rebuild --det-use 0.4` (say) can try naming the weaker ones without the video.
 - **Shot cuts** are found while the first pass decodes (from each decoded picture's luma, at
   almost no cost) and kept in the face sidecar. `--rebuild` can try other span rules without
   the video: `--span-join SECONDS`, `--span-keep CONF`, `--pose-penalty` (rev 1's head-angle penalty) and `--cut-stop` (spans never bridge a cut). 

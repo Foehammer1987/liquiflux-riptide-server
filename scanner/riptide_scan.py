@@ -58,6 +58,16 @@ SCAN_REV = 2
 # rescans them (and every film without a timeline).
 WEAK_AT = 0.7
 
+# Face detector scores: faces from DET_USE up are matched and named, as in rev 1. Weaker ones down
+# to DET_KEEP (helmets, profiles, motion blur, dark scenes) are only kept in the face sidecar, so a
+# later --rebuild (--det-use) can try them without reading the video again.
+DET_USE = 0.5
+DET_KEEP = 0.3
+
+# The face recognition model (RIPTIDE_REC_MODEL), a file in the models folder. Signatures from
+# different models can't be compared, so the cast-photo cache, sidecars and timelines say which.
+REC_DEFAULT = "w600k_r50.onnx"
+
 # Photos kept per actor (TMDB's, plus Plex's own).
 MAX_PHOTOS = 8
 
@@ -564,7 +574,8 @@ class Scan:
     planned: int = 0  # sample times the first pass meant to read (intro and credits left out)
     cuts: list[float] = field(default_factory=list)  # shot cuts seen in the first pass (seconds)
     extra_looks: int = 0  # looks added in fast-cut shots (RIPTIDE_SHOT_LOOKS), beyond the grid
-    model_seconds: float = 0.0  # of the first pass, time in the face models (the rest: reading and decoding)
+    model_seconds: float = 0.0
+    rec_model: str = REC_DEFAULT  # the face recognition model the signatures come from  # of the first pass, time in the face models (the rest: reading and decoding)
 
 
 @dataclass
@@ -765,7 +776,8 @@ def settle(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[
 #   t           float32 [F]      each face's sample time
 #   box         float32 [F,4]    in the pixels of the frame it was found in (width w)
 #   w           int32   [F]
-#   det, h_rel, h_px, frontal    float32 [F]
+#   kps         float16 [F,5,2]  the five landmarks (eyes, nose, mouth corners), frame pixels
+#   det, h_rel, h_px, frontal    float32 [F]   detector score (faces from DET_KEEP; named from DET_USE)
 #   person      int16   [F]      the actor it was matched to at the end (-1: nobody)
 #   sim, second, best, conf      float32 [F]   that match; the next-best actor; closest any actor came; weight
 #   emb         float16 [F,512]  the face's signature
@@ -779,7 +791,7 @@ FACES_V = 1
 def save_faces(path: Path, scan: Scan, refs: list[np.ndarray], people: list[Person], chapters: list[Chapter]) -> None:
     fs = [f for t in sorted(scan.faces) for f in scan.faces[t]]
     meta = {
-        "v": FACES_V, "rev": SCAN_REV, "step": scan.step, "planned": scan.planned,
+        "v": FACES_V, "rev": SCAN_REV, "step": scan.step, "planned": scan.planned, "detUse": DET_USE, "detKeep": DET_KEEP, "recModel": scan.rec_model,
         "people": [{"tag": p.tag, "id": p.id, "role": p.role, "roles": p.roles, "alike": p.alike, "tmdb": p.tmdb} for p in people],
         "chapters": [{"title": c.title, "start": c.start, "end": c.end, "rescanned": c.rescanned} for c in chapters],
     }
@@ -795,6 +807,7 @@ def save_faces(path: Path, scan: Scan, refs: list[np.ndarray], people: list[Pers
         "t": col("t", np.float32),
         "box": np.array([f.box for f in fs], dtype=np.float32).reshape(-1, 4),
         "w": col("w", np.int32),
+        "kps": np.array([f.kps for f in fs], dtype=np.float16).reshape(-1, 5, 2),
         "det": col("det", np.float32), "h_rel": col("h_rel", np.float32), "h_px": col("h_px", np.float32), "frontal": col("frontal", np.float32),
         "person": col("person", np.int16), "sim": col("sim", np.float32), "second": col("second", np.float32), "best": col("best", np.float32), "conf": col("conf", np.float32),
         "emb": np.array([f.emb for f in fs], dtype=np.float16).reshape(-1, 512),
@@ -819,7 +832,7 @@ def load_faces(path: Path) -> tuple[dict, dict[float, list[Face]], list[np.ndarr
         emb /= np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-6)
         for i in range(len(z["t"])):
             t = float(z["t"][i])
-            f = Face(t=t, box=z["box"][i].copy(), det=float(z["det"][i]), kps=np.zeros((5, 2), np.float32), emb=emb[i], h_rel=float(z["h_rel"][i]), h_px=float(z["h_px"][i]), frontal=float(z["frontal"][i]), w=int(z["w"][i]))
+            f = Face(t=t, box=z["box"][i].copy(), det=float(z["det"][i]), kps=(z["kps"][i].astype(np.float32) if "kps" in z.files else np.zeros((5, 2), np.float32)), emb=emb[i], h_rel=float(z["h_rel"][i]), h_px=float(z["h_px"][i]), frontal=float(z["frontal"][i]), w=int(z["w"][i]))
             faces.setdefault(t, []).append(f)
         people = [Person(p["tag"], p.get("id"), p.get("role"), None, roles=p.get("roles", 1), alike=list(p.get("alike") or []), tmdb=p.get("tmdb")) for p in meta["people"]]
         ref, owner = z["ref"].astype(np.float32), z["ref_owner"]
@@ -829,7 +842,7 @@ def load_faces(path: Path) -> tuple[dict, dict[float, list[Face]], list[np.ndarr
     return meta, faces, refs, people, chapters
 
 
-def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: float | None = None, keep: float = NAME_AT, pose_penalty: bool = False, cut_stop: bool = False) -> int:
+def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: float | None = None, keep: float = NAME_AT, pose_penalty: bool = False, cut_stop: bool = False, det_use: float | None = None) -> int:
     """Rewrites the timelines in [out] from their sidecars in [faces_dir] with the scanner's
     current matching and span rules; no Plex, models or video needed. A timeline without a
     sidecar (made before rev 2) is left alone.
@@ -837,8 +850,18 @@ def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: flo
     Rules to try (defaults: as a scan writes them): [join] seconds bridged between hits,
     [keep] the weakest span written, [pose_penalty] brings back rev 1's head-angle penalty,
     [cut_stop] keeps runs and span ends inside their shot (sidecars with cuts only)."""
-    global POSE_PENALTY
+    global POSE_PENALTY, DET_USE
+    was = POSE_PENALTY, DET_USE
     POSE_PENALTY = pose_penalty
+    if det_use is not None:
+        DET_USE = det_use  # name faces down to this detector score (sidecars keep them from DET_KEEP)
+    try:
+        return _rebuild(out, faces_dir, keys, join, keep, cut_stop)
+    finally:
+        POSE_PENALTY, DET_USE = was
+
+
+def _rebuild(out: Path, faces_dir: Path, keys: list[str] | None, join: float | None, keep: float, cut_stop: bool) -> int:
     done = 0
     for path in sorted(faces_dir.glob("*.npz")):
         key = path.stem
@@ -875,8 +898,9 @@ def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: flo
 
 class Scanner:
     def __init__(self, models: Path, plex: Plex, tmdb: Tmdb, cache: Path, step: float, width: int, proof: Path | None = None, readers: int = 3, faces: Path | None = None, redo: str | None = None):
-        self.det = Detector(models / "det_10g.onnx")
-        self.emb = Embedder(models / "w600k_r50.onnx")
+        self.det = Detector(models / "det_10g.onnx", threshold=DET_KEEP)
+        self.rec_model = (_setting("REC_MODEL", REC_DEFAULT) or REC_DEFAULT).strip()
+        self.emb = Embedder(models / self.rec_model)
         self.plex, self.tmdb, self.cache = plex, tmdb, cache
         self.step, self.width, self.proof, self.readers = step, width, proof, readers
         self.faces_dir, self.redo = faces, redo
@@ -927,7 +951,7 @@ class Scanner:
         for side in (320, 480, 240, 640):
             k = side / max(img.shape[:2])
             sized = cv2.resize(img, None, fx=k, fy=k, interpolation=cv2.INTER_AREA if k < 1 else cv2.INTER_CUBIC)
-            faces = self.det.detect(sized)
+            faces = [f for f in self.det.detect(sized) if f[1] >= DET_USE]
             if faces:
                 img = sized
                 break
@@ -946,7 +970,8 @@ class Scanner:
         Plex's photo is used even if it shows others too (it's the only one Plex has); a TMDB
         photo with another face nearly as big is left out."""
         p.tmdb = self.tmdb.person(p.tag, title) if self.tmdb.key else None
-        name = hashlib.sha1(f"{p.tag}|{p.thumb}|{p.tmdb or 'none'}|refs3".encode()).hexdigest()[:16]
+        model = "" if self.rec_model == REC_DEFAULT else f"|{self.rec_model}"
+        name = hashlib.sha1(f"{p.tag}|{p.thumb}|{p.tmdb or 'none'}|refs3{model}".encode()).hexdigest()[:16]
         f = self.cache / "people" / f"{name}.npy"
         if f.exists():
             return np.load(f, allow_pickle=False)
@@ -1295,7 +1320,7 @@ class Scanner:
                 colours.append(c)
         self.match(faces, refs, people)
         k = max(len(faces), 1)
-        face_frames = sum(1 for fs in faces.values() if any(f.h_rel >= 0.06 for f in fs)) / k
+        face_frames = sum(1 for fs in faces.values() if any(f.h_rel >= 0.06 and f.det >= DET_USE for f in fs)) / k
         match_frames = sum(1 for fs in faces.values() if any(f.conf >= 0.45 for f in fs)) / k
         flat = float(np.median(flats)) if flats else 0.0
         col = float(np.median(colours)) if colours else 999.0
@@ -1319,7 +1344,11 @@ class Scanner:
         owners = np.concatenate([np.full(len(r), i) for i, r in enumerate(refs)]) if refs else np.zeros(0, int)
         R = np.concatenate([r for r in refs if len(r)]) if any(len(r) for r in refs) else np.zeros((0, 512), np.float32)
         n = len(refs)
-        for fs in faces.values():
+        for allfs in faces.values():
+            for f in allfs:
+                if f.det < DET_USE:  # kept for later rebuilds only
+                    f.person, f.sim, f.conf, f.second, f.best = -1, 0.0, 0.0, 0.0, 0.0
+            fs = [f for f in allfs if f.det >= DET_USE]
             if not fs or not len(R):
                 continue
             sims = np.stack([f.emb for f in fs]) @ R.T  # faces x photos
@@ -1354,7 +1383,7 @@ class Scanner:
         against it, so a motion-capture film still gets its human scenes. Also returns how
         many faces were too small to judge, and how many cast-like faces were near misses
         (closest photo 0.3-0.45 but not named surely): the ones a sharper look might settle."""
-        inside = [f for t, fs in faces.items() if ch.start <= t < ch.end for f in fs]
+        inside = [f for t, fs in faces.items() if ch.start <= t < ch.end for f in fs if f.det >= DET_USE]
         big = [f for f in inside if f.h_px >= 32 and f.best >= 0.3]
         small = sum(1 for f in inside if f.h_px < 32)
         near = sum(1 for f in big if f.conf < 0.45 and f.best < 0.45)
@@ -1472,7 +1501,7 @@ class Scanner:
             dest.write_text(json.dumps({**base, "animated": probe.kind == "animated", **skipped, "probe": probe.__dict__, "people": [], "spans": []}), encoding="utf-8")
             return None
 
-        scan = Scan(self.step, self.width, planned=len(times))
+        scan = Scan(self.step, self.width, planned=len(times), rec_model=self.rec_model)
         t0 = time.time()
         self.read_errors.clear()
         self.cuts = []
@@ -1558,13 +1587,15 @@ class Scanner:
             "chapters": [{"title": c.title, "start": round(c.start, 1), "end": round(c.end, 1), "confidence": c.confidence, "rescanned": c.rescanned, "faces": c.faces} for c in chapters],
             "stats": {
                 "frames": len(scan.faces),
-                "faces": sum(len(fs) for fs in scan.faces.values()),
+                "faces": sum(1 for fs in scan.faces.values() for f in fs if f.det >= DET_USE),
+                "weakFaces": sum(1 for fs in scan.faces.values() for f in fs if f.det < DET_USE),
                 "matched": sum(1 for fs in scan.faces.values() for f in fs if f.conf >= 0.45),
                 "firstPassSeconds": round(first),
                 "rescanSeconds": round(second),
                 "totalSeconds": round(time.time() - clock),
                 "planned": scan.planned,
                 "firstPassModelSeconds": round(scan.model_seconds),
+                "recModel": self.rec_model,
                 "extraLooks": scan.extra_looks,
                 "shotLooks": self.shot_looks,
                 "cuts": len(scan.cuts),
@@ -1654,6 +1685,7 @@ def main(argv=None):
     ap.add_argument("--span-join", type=float, help=f"--rebuild: longest gap in seconds a span bridges (default {SPAN_JOIN:g})")
     ap.add_argument("--span-keep", type=float, default=NAME_AT, help=f"--rebuild: weakest span written (default {NAME_AT}; Liquiflux names from 0.45)")
     ap.add_argument("--pose-penalty", action="store_true", help="--rebuild: count side-on faces for less, as rev 1 did")
+    ap.add_argument("--det-use", type=float, help=f"--rebuild: name faces from this detector score (default {DET_USE}; sidecars keep faces from {DET_KEEP})")
     ap.add_argument("--cut-stop", action="store_true", help="--rebuild: spans never bridge a shot cut and end at it")
     ap.add_argument("--proof", type=Path, help="write per-actor contact sheets of matched faces here")
     ap.add_argument("--overrides", type=Path, default=Path(__file__).with_name("overrides.txt"), help="lines of '<ratingKey> animated' or '<ratingKey> live' for titles the animation check gets wrong")
@@ -1668,7 +1700,7 @@ def main(argv=None):
     if a.rebuild:
         if not a.faces:
             ap.error("--rebuild needs the face sidecars (--faces)")
-        return rebuild(a.out, a.faces, a.item or None, join=a.span_join, keep=a.span_keep, pose_penalty=a.pose_penalty, cut_stop=a.cut_stop)
+        return rebuild(a.out, a.faces, a.item or None, join=a.span_join, keep=a.span_keep, pose_penalty=a.pose_penalty, cut_stop=a.cut_stop, det_use=a.det_use)
     tmdb_file = Path(__file__).with_name("tmdb-key.txt")
     if not a.tmdb and tmdb_file.exists():
         a.tmdb = tmdb_file.read_text(encoding="utf-8-sig").strip() or None

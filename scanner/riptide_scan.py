@@ -553,6 +553,7 @@ class Scan:
     faces: dict[float, list[Face]] = field(default_factory=dict)  # by sample time
     planned: int = 0  # sample times the first pass meant to read (intro and credits left out)
     cuts: list[float] = field(default_factory=list)  # shot cuts seen in the first pass (seconds)
+    model_seconds: float = 0.0  # of the first pass, time in the face models (the rest: reading and decoding)
 
 
 @dataclass
@@ -1411,9 +1412,12 @@ class Scanner:
         t0 = time.time()
         self.read_errors.clear()
         self.cuts = []
+        models = 0.0
         try:
             for n, (t, img) in enumerate(self.frames(src, times, self.width)):
+                tm = time.time()
                 scan.faces[t] = self.analyse(img, t)
+                models += time.time() - tm
                 if n and n % 200 == 0:
                     done = t / max(dur, 1)
                     print(f"  {done:5.1%}  {n} frames  {time.time() - t0:.0f}s")
@@ -1421,6 +1425,7 @@ class Scanner:
         finally:
             self.cuts = None
         first = time.time() - t0
+        scan.model_seconds = models
         # Reading broke off (Plex restarted mid-film, say) and much of the film is missing:
         # write nothing, so a later run scans it again.
         if self.read_errors and len(scan.faces) < 0.8 * len(times):
@@ -1493,6 +1498,8 @@ class Scanner:
                 "rescanSeconds": round(second),
                 "totalSeconds": round(time.time() - clock),
                 "planned": scan.planned,
+                "firstPassModelSeconds": round(scan.model_seconds),
+                "cuts": len(scan.cuts),
                 "decode": self.decode,
             },
         }

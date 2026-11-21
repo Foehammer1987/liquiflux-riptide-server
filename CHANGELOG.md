@@ -39,6 +39,8 @@ Liquiflux (including Samsung 1.0.16 and Roku) reads them as before.
   their closest sure faces in the film, one face per actor per frame; `--boot-n` sets how many of
   the film's own surest faces join each actor's references. On the test films these add 0.1-2
   points; they're there to tune from the sidecars, not on by default.
+- **`--share I/N`** splits one library between N scanners (another graphics card, another PC)
+  writing to one output folder: each title always lands in the same share, so none is done twice.
 - **Shot cuts** are found while the first pass decodes (from each decoded picture's luma, at
   almost no cost) and kept in the face sidecar. `--rebuild` can try other span rules without
   the video: `--span-join SECONDS`, `--span-keep CONF`, `--pose-penalty` (rev 1's head-angle penalty) and `--cut-stop` (spans never bridge a cut). 

@@ -730,6 +730,15 @@ def sampled_share(d: dict) -> float | None:
     return frames / planned if planned else None
 
 
+def in_share(key: str, share: str) -> bool:
+    """Whether title [key] belongs to share "I/N" (1-based): by its ratingKey, so it's stable
+    across runs and machines, whatever order Plex lists titles in."""
+    i, n = (int(x) for x in share.split("/", 1))
+    if not 1 <= i <= n:
+        raise ValueError(f"--share {share}: needs I/N with 1 <= I <= N")
+    return int(hashlib.sha1(str(key).encode()).hexdigest(), 16) % n == i - 1
+
+
 def needs_redo(d: dict, mode: str | None) -> bool:
     """Whether --redo [mode] scans a title with timeline [d] again: "old" every scan made before
     this scanner's rev, "weak" only those whose first pass read under WEAK_AT of its frames.
@@ -1784,6 +1793,7 @@ def main(argv=None):
     ap.add_argument("--width", type=int, default=960, help="first-pass frame width; rescans use double (default 960)")
     ap.add_argument("--force", action="store_true", help="scan again even if a timeline exists")
     ap.add_argument("--redo", choices=("weak", "old"), help="also scan again films scanned before this scanner's rev: weak = only those whose first pass read under 70%% of its frames (keyframes far apart), old = all of them. Resumable: a film done is stamped with the new rev and skipped next time")
+    ap.add_argument("--share", help="I/N: scan only share I of N (1-based), so N scanners (other cards or PCs) can split one library into one output folder without doubling up; each film always lands in the same share")
     ap.add_argument("--faces", help="folder for the face sidecars (<ratingKey>.npz) that --rebuild works from (default: 'faces' beside --out; 'none' to keep none)")
     ap.add_argument("--rebuild", action="store_true", help="rewrite the timelines in --out from their face sidecars with the current rules (no Plex, models or video), then stop; --item limits it")
     ap.add_argument("--span-join", type=float, help=f"--rebuild: longest gap in seconds a span bridges (default {SPAN_JOIN:g})")
@@ -1861,6 +1871,9 @@ def main(argv=None):
         before = len(keys)
         keys = [k for k in keys if wanted(k)]
         print(f"--redo {a.redo}: {len(keys)} of {before} titles to look at")
+    if a.share:
+        keys = [k for k in keys if in_share(k, a.share)]
+        print(f"share {a.share}: {len(keys)} titles")
     jobs = [(key, source(key), overrides.get(key)) for key in keys]
     setup = (a.models, a.plex, a.token, a.tmdb, a.cache, a.step, a.width, a.proof, a.readers, a.faces, a.redo)
     done = 0

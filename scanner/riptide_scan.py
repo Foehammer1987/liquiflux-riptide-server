@@ -13,6 +13,7 @@ Animated titles are never scanned: Liquiflux shows their whole cast instead.
 from __future__ import annotations
 
 import argparse
+import bisect
 import hashlib
 import json
 import math
@@ -551,6 +552,7 @@ class Scan:
     width: int
     faces: dict[float, list[Face]] = field(default_factory=dict)  # by sample time
     planned: int = 0  # sample times the first pass meant to read (intro and credits left out)
+    cuts: list[float] = field(default_factory=list)  # shot cuts seen in the first pass (seconds)
 
 
 @dataclass
@@ -600,26 +602,88 @@ def face_confidence(f: Face, second: float) -> float:
     return float(match * (0.35 + 0.65 * margin) * (0.5 + 0.5 * size) * (0.6 + 0.4 * det) * (0.6 + 0.4 * f.frontal))
 
 
-def build_spans(faces: dict[float, list[Face]], people: int, step: float) -> list[list]:
+class CutFinder:
+    """Shot cuts from every decoded picture: each one's brightness on a coarse 32x18 grid, read
+    straight from the decoder's luma plane (no conversion, so 4K costs no more than 1080p), and
+    a cut where the change from the picture before jumps well above its recent level. Fades and
+    camera moves change gradually and don't count. Only the frames the scan decodes anyway are
+    looked at (rev 2 decodes every reference frame, a few per second)."""
+
+    def __init__(self, jump: float = 18.0, ratio: float = 3.0):
+        self.prev: np.ndarray | None = None
+        self.diffs: list[float] = []
+        self.jump, self.ratio = jump, ratio
+
+    @staticmethod
+    def thumb(frame) -> np.ndarray | None:
+        name = frame.format.name
+        wide = "10" in name or "12" in name or "16" in name or name.startswith("p0")
+        try:
+            plane = frame.planes[0]
+            raw = np.frombuffer(plane, dtype=np.uint16 if wide else np.uint8)
+            rows = raw.reshape(-1, plane.line_size // (2 if wide else 1))[: frame.height, : frame.width]
+        except (ValueError, TypeError):
+            return None
+        g = rows[:: max(1, frame.height // 18), :: max(1, frame.width // 32)][:18, :32].astype(np.float32)
+        # Back to 0-255: p010 keeps 10 bits at the top of 16, yuv420p10 at the bottom.
+        return g / 256 if name.startswith("p0") else g / 4 if wide else g
+
+    def feed(self, frame, at: float) -> bool:
+        g = self.thumb(frame)
+        if g is None:
+            return False
+        hit = False
+        if self.prev is not None and self.prev.shape == g.shape:
+            d = float(np.abs(g - self.prev).mean())
+            recent = sorted(self.diffs[-11:]) or [d]
+            hit = d > self.jump and d > self.ratio * (recent[len(recent) // 2] + 1)
+            self.diffs.append(d)
+        self.prev = g
+        return hit
+
+
+def dedupe_cuts(cuts: list[float], within: float = 0.3) -> list[float]:
+    out: list[float] = []
+    for c in sorted(cuts):
+        if not out or c - out[-1] > within:
+            out.append(round(c, 2))
+    return out
+
+
+def build_spans(faces: dict[float, list[Face]], people: int, step: float, join: float | None = None, keep: float = NAME_AT, cuts: list[float] | None = None) -> list[list]:
     """Runs of frames where the same actor was matched become one span. Its confidence is
     the mean of its three best faces, scaled by how many frames agreed (one frame alone
-    counts for about 75%, three for about 90%)."""
+    counts for about 75%, three for about 90%).
+
+    [join]: the longest gap (seconds) a run bridges (default 2.5 samples). [keep]: the weakest
+    span written. [cuts]: when given, a run never bridges a shot cut, and a span's ends stop at
+    the cuts around it (the half-step either side doesn't spill into the next shot)."""
     out = []
     times = sorted(faces)
-    gap = step * 2.5
+    gap = step * 2.5 if join is None else join
+    cuts = sorted(cuts) if cuts else []
+
+    def shot(t: float) -> int:
+        return bisect.bisect_right(cuts, t)
+
     for p in range(people):
         hits = [(t, f.conf) for t in times for f in faces[t] if f.person == p and f.conf >= 0.15]
         run: list[tuple[float, float]] = []
         for hit in hits + [(math.inf, 0.0)]:
-            if run and hit[0] - run[-1][0] > gap:
+            if run and (hit[0] - run[-1][0] > gap or (cuts and hit[0] != math.inf and shot(hit[0]) != shot(run[-1][0]))):
                 best = sorted((c for _, c in run), reverse=True)[:3]
                 agree = 1 - math.exp(-len(run) / 2)
                 conf = sum(best) / len(best) * (0.55 + 0.45 * agree)
                 # Liquiflux names people from 0.45, but on the test films wrong and
                 # doubtful matches scored 0.45-0.56 and all at 0.6 and up were right, so
                 # spans under 0.55 aren't written at all.
-                if conf >= NAME_AT:
-                    out.append([round(max(0.0, run[0][0] - step / 2), 1), round(run[-1][0] + step / 2, 1), p, round(conf, 3)])
+                if conf >= keep:
+                    a, b = max(0.0, run[0][0] - step / 2), run[-1][0] + step / 2
+                    if cuts:
+                        i = shot(run[0][0])
+                        a = max(a, cuts[i - 1] if i > 0 else 0.0)
+                        b = min(b, cuts[i] if i < len(cuts) else b)
+                    out.append([round(a, 1), round(b, 1), p, round(conf, 3)])
                 run = []
             run.append(hit)
     return sorted(out)
@@ -651,7 +715,7 @@ def needs_redo(d: dict, mode: str | None) -> bool:
     return mode == "old" or (mode == "weak" and share < WEAK_AT)
 
 
-def settle(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[Person], chapters: list[Chapter], step: float) -> tuple[list[list], float]:
+def settle(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[Person], chapters: list[Chapter], step: float, **span_rules) -> tuple[list[list], float]:
     """The last steps of a title, from its faces: learns the film's look, matches again, rates
     the chapters, builds the spans and the file's quality. Shared by a scan and --rebuild."""
     # The surest faces from this title become more photos of each actor (their look in this
@@ -664,7 +728,7 @@ def settle(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[
     Scanner.match(faces, boot, people)
     for ch in chapters:
         Scanner.rate(ch, faces)
-    spans = build_spans(faces, len(people), step)
+    spans = build_spans(faces, len(people), step, **span_rules)
     # How far to trust the whole file: its chapters' confidence, weighted by their faces.
     # Liquiflux ignores a file below 0.45 and shows the cast list instead.
     judged = [c for c in chapters if c.confidence is not None]
@@ -685,6 +749,7 @@ def settle(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[
 #   meta        JSON text: {"v":1, "rev", "step", "planned", "people":[{tag,id,role,roles,alike,tmdb}],
 #               "chapters":[{title,start,end,rescanned}]}
 #   frames      float32 [S]      every sample time read, faces or not
+#   cuts        float32 [C]      shot cuts seen in the first pass (missing in the earliest sidecars)
 #   t           float32 [F]      each face's sample time
 #   box         float32 [F,4]    in the pixels of the frame it was found in (width w)
 #   w           int32   [F]
@@ -714,6 +779,7 @@ def save_faces(path: Path, scan: Scan, refs: list[np.ndarray], people: list[Pers
     arrays = {
         "meta": np.array(json.dumps(meta, ensure_ascii=False)),
         "frames": np.array(sorted(scan.faces), dtype=np.float32),
+        "cuts": np.array(scan.cuts, dtype=np.float32),
         "t": col("t", np.float32),
         "box": np.array([f.box for f in fs], dtype=np.float32).reshape(-1, 4),
         "w": col("w", np.int32),
@@ -733,6 +799,7 @@ def load_faces(path: Path) -> tuple[dict, dict[float, list[Face]], list[np.ndarr
     """(meta, faces by sample time, refs per person, people, chapters) from a sidecar."""
     with np.load(path, allow_pickle=False) as z:
         meta = json.loads(str(z["meta"]))
+        meta["cuts"] = [float(c) for c in z["cuts"]] if "cuts" in z.files else None
         if meta.get("v") != FACES_V:
             raise ValueError(f"{path.name}: sidecar v{meta.get('v')}, this scanner reads v{FACES_V}")
         faces: dict[float, list[Face]] = {float(t): [] for t in z["frames"]}
@@ -750,10 +817,15 @@ def load_faces(path: Path) -> tuple[dict, dict[float, list[Face]], list[np.ndarr
     return meta, faces, refs, people, chapters
 
 
-def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None) -> int:
+def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: float | None = None, keep: float = NAME_AT, no_pose: bool = False, cut_stop: bool = False) -> int:
     """Rewrites the timelines in [out] from their sidecars in [faces_dir] with the scanner's
     current matching and span rules; no Plex, models or video needed. A timeline without a
-    sidecar (made before rev 2) is left alone."""
+    sidecar (made before rev 2) is left alone.
+
+    Rules to try (defaults: as a scan writes them): [join] seconds bridged between hits,
+    [keep] the weakest span written, [no_pose] drops the head-angle penalty (it misreads faces in
+    helmets as side-on), [cut_stop] keeps runs and span ends inside their shot (sidecars with
+    cuts only)."""
     done = 0
     for path in sorted(faces_dir.glob("*.npz")):
         key = path.stem
@@ -766,8 +838,12 @@ def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None) -> int:
         except (OSError, ValueError, KeyError) as e:
             print(f"{key}: can't rebuild ({e})")
             continue
+        if no_pose:
+            for fs in faces.values():
+                for f in fs:
+                    f.frontal = 1.0
         Scanner.match(faces, refs, people)
-        spans, quality = settle(faces, refs, people, chapters, meta["step"])
+        spans, quality = settle(faces, refs, people, chapters, meta["step"], join=join, keep=keep, cuts=meta["cuts"] if cut_stop else None)
         result = {
             **{k: v for k, v in had.items() if k not in ("spans", "quality", "chapters", "people")},
             "v": 1, "scanner": SCANNER, "ratingKey": key, "animated": False,
@@ -802,6 +878,7 @@ class Scanner:
         (cache / "people").mkdir(parents=True, exist_ok=True)
         self._photo_lock = threading.Lock()
         self.read_errors: list[float] = []  # where reading the current film broke off
+        self.cuts: list[float] | None = None  # shot cuts, collected during a first pass only
 
     # ---- reference photos
 
@@ -1071,6 +1148,7 @@ class Scanner:
             except av.error.FFmpegError:
                 pass
         i, n = 0, len(times)
+        cut = CutFinder() if self.cuts is not None else None
 
         def pick(f):
             """The sample time [f] stands for, or None."""
@@ -1078,6 +1156,8 @@ class Scanner:
             if f.pts is None:
                 return None
             at = float(f.pts * tb)
+            if cut is not None and times[0] - tol <= at <= times[-1] + tol and cut.feed(f, at):
+                self.cuts.append(at)
             hit = None
             while i < n and at >= times[i] - 0.02:
                 if hit is None and at <= times[i] + tol:
@@ -1330,11 +1410,16 @@ class Scanner:
         scan = Scan(self.step, self.width, planned=len(times))
         t0 = time.time()
         self.read_errors.clear()
-        for n, (t, img) in enumerate(self.frames(src, times, self.width)):
-            scan.faces[t] = self.analyse(img, t)
-            if n and n % 200 == 0:
-                done = t / max(dur, 1)
-                print(f"  {done:5.1%}  {n} frames  {time.time() - t0:.0f}s")
+        self.cuts = []
+        try:
+            for n, (t, img) in enumerate(self.frames(src, times, self.width)):
+                scan.faces[t] = self.analyse(img, t)
+                if n and n % 200 == 0:
+                    done = t / max(dur, 1)
+                    print(f"  {done:5.1%}  {n} frames  {time.time() - t0:.0f}s")
+            scan.cuts = dedupe_cuts(self.cuts)
+        finally:
+            self.cuts = None
         first = time.time() - t0
         # Reading broke off (Plex restarted mid-film, say) and much of the film is missing:
         # write nothing, so a later run scans it again.
@@ -1491,6 +1576,10 @@ def main(argv=None):
     ap.add_argument("--redo", choices=("weak", "old"), help="also scan again films scanned before this scanner's rev: weak = only those whose first pass read under 70%% of its frames (keyframes far apart), old = all of them. Resumable: a film done is stamped with the new rev and skipped next time")
     ap.add_argument("--faces", help="folder for the face sidecars (<ratingKey>.npz) that --rebuild works from (default: 'faces' beside --out; 'none' to keep none)")
     ap.add_argument("--rebuild", action="store_true", help="rewrite the timelines in --out from their face sidecars with the current rules (no Plex, models or video), then stop; --item limits it")
+    ap.add_argument("--span-join", type=float, help="--rebuild: longest gap in seconds a span bridges (default 2.5 samples)")
+    ap.add_argument("--span-keep", type=float, default=NAME_AT, help=f"--rebuild: weakest span written (default {NAME_AT}; Liquiflux names from 0.45)")
+    ap.add_argument("--no-pose", action="store_true", help="--rebuild: no head-angle penalty (it reads faces in helmets as side-on)")
+    ap.add_argument("--cut-stop", action="store_true", help="--rebuild: spans never bridge a shot cut and end at it")
     ap.add_argument("--proof", type=Path, help="write per-actor contact sheets of matched faces here")
     ap.add_argument("--overrides", type=Path, default=Path(__file__).with_name("overrides.txt"), help="lines of '<ratingKey> animated' or '<ratingKey> live' for titles the animation check gets wrong")
     ap.add_argument("--probe-only", action="store_true", help="only run the animation check and print its numbers")
@@ -1504,7 +1593,7 @@ def main(argv=None):
     if a.rebuild:
         if not a.faces:
             ap.error("--rebuild needs the face sidecars (--faces)")
-        return rebuild(a.out, a.faces, a.item or None)
+        return rebuild(a.out, a.faces, a.item or None, join=a.span_join, keep=a.span_keep, no_pose=a.no_pose, cut_stop=a.cut_stop)
     tmdb_file = Path(__file__).with_name("tmdb-key.txt")
     if not a.tmdb and tmdb_file.exists():
         a.tmdb = tmdb_file.read_text(encoding="utf-8-sig").strip() or None

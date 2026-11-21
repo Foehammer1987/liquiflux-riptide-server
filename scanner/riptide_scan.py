@@ -800,6 +800,7 @@ class Scanner:
             print(f"RIPTIDE_DECODE={self.decode} isn't ref, all or key; using ref")
             self.decode = "ref"
         (cache / "people").mkdir(parents=True, exist_ok=True)
+        self._photo_lock = threading.Lock()
         self.read_errors: list[float] = []  # where reading the current film broke off
 
     # ---- reference photos
@@ -822,6 +823,10 @@ class Scanner:
             return None
         if img is None:
             return None
+        with self._photo_lock:  # photos are fetched several at once; the models run one at a time
+            return self._headshot(img)
+
+    def _headshot(self, img: np.ndarray) -> tuple[np.ndarray, bool] | None:
         # A headshot: the biggest face in it. A face filling the photo is too big for the
         # detector at full size (Fassbender's Plex photo found nothing at 640 px), so the photo
         # is tried at a few sizes, longest side first at 320 px.
@@ -1272,7 +1277,12 @@ class Scanner:
 
         clock = time.time()
         print(f"{title}: {len(people)} cast, fetching photos{'' if self.tmdb.key else ' (Plex only: no TMDB key)'}")
-        refs = [self.references(p, tmdb_title) for p in people]
+        # Several actors at once: fetching photos (and asking TMDB) is mostly waiting on the
+        # network, about 5 s an actor one at a time with 9 photos each.
+        from concurrent.futures import ThreadPoolExecutor
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            refs = list(pool.map(lambda p: self.references(p, tmdb_title), people))
         n_ref = [len(r) - (1 if len(r) >= 4 else 0) for r in refs]  # photos, not counting the average
         print(f"  photos with a usable face: {sum(1 for r in refs if len(r))}/{len(people)}, {sum(n_ref) / max(1, sum(1 for r in refs if len(r))):.1f} per actor")
         for i, others in lookalikes(refs).items():

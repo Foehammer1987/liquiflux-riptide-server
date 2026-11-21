@@ -237,6 +237,7 @@ Template fields and `.env` (Compose) use the same names.
 | `RIPTIDE_REDO` | empty | `weak` = after new films, rescan films scanned before scanner rev 2 (0.10.1) that read under 70% of their frames; `old` = all of them. Resumable |
 | `RIPTIDE_HWDEC` | `none` here | `cuda` = decode the video on the NVIDIA card (much faster for 4K HEVC; formats it can't decode fall back to the CPU) |
 | `RIPTIDE_SHOT_LOOKS` | `2` | Fewest looks a shot of 1-4 s gets (3 from 4 s), from frames decoded anyway: more looks in fast-cut films for about 1% more time. `0` = the 2.5 s grid only |
+| `RIPTIDE_REC_MODEL` | `w600k_r50.onnx` | Face recognition model file in the models folder. Timelines and sidecars record which; changing it means a rescan |
 | `RIPTIDE_DECODE` | `ref` | Which frames are decoded: `ref` (the frame at each sample time, skipping only throwaway B-frames), `all`, or `key` (keyframes only, the pre-0.10.1 behaviour: cheaper, but thin where keyframes are far apart) |
 | TMDB key | none | **Recommended.** A file holding a TMDB API key (v3) or read access token (v4), mounted read-only at `/run/secrets/tmdb_key` (or set `TMDB_KEY_FILE` to its path). Gives up to 8 photos per actor instead of Plex's one: noticeably better matches. Unraid: Add another Path, container path `/run/secrets/tmdb_key`, host path e.g. `/mnt/user/appdata/liquiflux-riptide/secrets/tmdb_key`, read only. Free key at themoviedb.org/settings/api |
 | `RIPTIDE_VERSION` | `latest` | (Compose) image tag, e.g. `0.10.0` |

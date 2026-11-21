@@ -80,6 +80,10 @@ NAME_AT = 0.45
 # a little over glances away, cutaways and shots where the face can't be read. (Rev 1: 2.5 samples.)
 SPAN_JOIN = 10.0
 
+# The film's own surest faces that join each actor's references before the last match: at most
+# BOOT_N, from confidence BOOT_CONF (their look in this film: age, makeup, lighting).
+BOOT_N, BOOT_CONF = 30, 0.75
+
 # Whether a side-on face counts for less. Off: the pose estimate reads faces in helmets and visors
 # as side-on, which dropped most of them; the match and margin already weigh how sure a face is.
 POSE_PENALTY = False
@@ -738,17 +742,115 @@ def needs_redo(d: dict, mode: str | None) -> bool:
     return mode == "old" or (mode == "weak" and share < WEAK_AT)
 
 
-def settle(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[Person], chapters: list[Chapter], step: float, **span_rules) -> tuple[list[list], float]:
+def _iou(a: np.ndarray, b: np.ndarray) -> float:
+    x1, y1, x2, y2 = max(a[0], b[0]), max(a[1], b[1]), min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+    u = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return float(inter / u) if u > 0 else 0.0
+
+
+def group_faces(faces: dict[float, list[Face]], people: list[Person], cuts: list[float] | None, step: float, sure: float = 0.6, carry: float = 0.6) -> int:
+    """Names faces the matcher couldn't by the company they keep, the way research systems do
+    (face tracks, not single frames). Two ways, both conservative:
+
+    tracks    - a face in about the same place as a face in the previous look of the same shot
+                (box overlap, looks at most 1.5 steps apart, no cut between) is the same person.
+                A track with sure matches (conf >= [sure]) of exactly one actor, and no sure match
+                of anyone else, names its other faces that actor.
+    neighbours - a face whose 10 closest sure faces in the film (by signature) are at least 8 of
+                one actor, at an average similarity of 0.45 or more, is that actor (the film's own
+                look: costume, age, lighting).
+    Faces named this way get confidence [carry]. One actor never gets two faces in a frame (an
+    actor with several roles excepted): the surer one keeps the name. Returns how many faces it
+    named. Faces under DET_USE stay out of it."""
+    multi = {i for i, p in enumerate(people) if p.roles > 1}
+    times = sorted(faces)
+    cutlist = sorted(cuts or [])
+
+    def shot(t):
+        return bisect.bisect_right(cutlist, t)
+
+    # tracks: union-find over faces
+    parent: dict[int, int] = {}
+
+    def find(x):
+        while parent.get(x, x) != x:
+            parent[x] = parent.get(parent[x], parent[x])
+            x = parent[x]
+        return x
+
+    use = {t: [f for f in faces[t] if f.det >= DET_USE] for t in times}
+    prev_t = None
+    for t in times:
+        if prev_t is not None and t - prev_t <= step * 1.5 and shot(t) == shot(prev_t):
+            for f in use[t]:
+                best, bo = None, 0.3
+                for g in use[prev_t]:
+                    o = _iou(f.box / (f.w or 960), g.box / (g.w or 960))
+                    if o > bo:
+                        best, bo = g, o
+                if best is not None:
+                    parent[find(id(f))] = find(id(best))
+        prev_t = t
+    members: dict[int, list[Face]] = {}
+    for t in times:
+        for f in use[t]:
+            members.setdefault(find(id(f)), []).append(f)
+    named = 0
+    for fs in members.values():
+        if len(fs) < 2:
+            continue
+        sure_ids = {f.person for f in fs if f.person >= 0 and f.conf >= sure}
+        if len(sure_ids) != 1:
+            continue
+        p = next(iter(sure_ids))
+        for f in fs:
+            if f.person != p and (f.person < 0 or f.conf < sure):
+                f.person, f.conf = p, max(carry, f.conf if f.person == p else 0.0)
+                named += 1
+    # neighbours: the film's sure faces as references
+    sure_faces = [f for t in times for f in use[t] if f.person >= 0 and f.conf >= 0.75]
+    if len(sure_faces) >= 20:
+        E = np.stack([f.emb for f in sure_faces])
+        owner = np.array([f.person for f in sure_faces])
+        for t in times:
+            for f in use[t]:
+                if f.person >= 0 and f.conf >= 0.45:
+                    continue
+                sims = E @ f.emb
+                top = np.argsort(-sims)[:10]
+                vals, counts = np.unique(owner[top], return_counts=True)
+                k = int(np.argmax(counts))
+                if counts[k] >= 8 and float(sims[top][owner[top] == vals[k]].mean()) >= 0.45:
+                    f.person, f.conf = int(vals[k]), carry
+                    named += 1
+    # one actor, one face per frame
+    for t in times:
+        seen: dict[int, Face] = {}
+        for f in sorted(use[t], key=lambda f: -f.conf):
+            if f.person < 0:
+                continue
+            if f.person in seen and f.person not in multi:
+                f.person, f.conf = -1, 0.0
+                named -= 1
+            else:
+                seen[f.person] = f
+    return named
+
+
+def settle(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[Person], chapters: list[Chapter], step: float, group: bool = False, film_cuts: list[float] | None = None, **span_rules) -> tuple[list[list], float]:
     """The last steps of a title, from its faces: learns the film's look, matches again, rates
     the chapters, builds the spans and the file's quality. Shared by a scan and --rebuild."""
     # The surest faces from this title become more photos of each actor (their look in this
     # film: age, makeup, lighting), then everything is matched again.
     boot = []
     for i, r in enumerate(refs):
-        sure = sorted((f for fs in faces.values() for f in fs if f.person == i and f.conf >= 0.75), key=lambda f: -f.conf)[:30]
+        sure = sorted((f for fs in faces.values() for f in fs if f.person == i and f.conf >= BOOT_CONF), key=lambda f: -f.conf)[:BOOT_N]
         # Not for lookalikes: one twin's faces would teach the other's to match too.
         boot.append(np.concatenate([r, np.stack([f.emb for f in sure])]) if len(sure) >= 3 and not people[i].alike else r)
     Scanner.match(faces, boot, people)
+    if group:
+        group_faces(faces, people, film_cuts, step)
     for ch in chapters:
         Scanner.rate(ch, faces)
     spans = build_spans(faces, len(people), step, **span_rules)
@@ -842,7 +944,7 @@ def load_faces(path: Path) -> tuple[dict, dict[float, list[Face]], list[np.ndarr
     return meta, faces, refs, people, chapters
 
 
-def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: float | None = None, keep: float = NAME_AT, pose_penalty: bool = False, cut_stop: bool = False, det_use: float | None = None) -> int:
+def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: float | None = None, keep: float = NAME_AT, pose_penalty: bool = False, cut_stop: bool = False, det_use: float | None = None, group: bool = False, boot_n: int | None = None) -> int:
     """Rewrites the timelines in [out] from their sidecars in [faces_dir] with the scanner's
     current matching and span rules; no Plex, models or video needed. A timeline without a
     sidecar (made before rev 2) is left alone.
@@ -850,18 +952,20 @@ def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: flo
     Rules to try (defaults: as a scan writes them): [join] seconds bridged between hits,
     [keep] the weakest span written, [pose_penalty] brings back rev 1's head-angle penalty,
     [cut_stop] keeps runs and span ends inside their shot (sidecars with cuts only)."""
-    global POSE_PENALTY, DET_USE
-    was = POSE_PENALTY, DET_USE
+    global POSE_PENALTY, DET_USE, BOOT_N
+    was = POSE_PENALTY, DET_USE, BOOT_N
+    if boot_n is not None:
+        BOOT_N = boot_n
     POSE_PENALTY = pose_penalty
     if det_use is not None:
         DET_USE = det_use  # name faces down to this detector score (sidecars keep them from DET_KEEP)
     try:
-        return _rebuild(out, faces_dir, keys, join, keep, cut_stop)
+        return _rebuild(out, faces_dir, keys, join, keep, cut_stop, group)
     finally:
-        POSE_PENALTY, DET_USE = was
+        POSE_PENALTY, DET_USE, BOOT_N = was
 
 
-def _rebuild(out: Path, faces_dir: Path, keys: list[str] | None, join: float | None, keep: float, cut_stop: bool) -> int:
+def _rebuild(out: Path, faces_dir: Path, keys: list[str] | None, join: float | None, keep: float, cut_stop: bool, group: bool = False) -> int:
     done = 0
     for path in sorted(faces_dir.glob("*.npz")):
         key = path.stem
@@ -875,7 +979,7 @@ def _rebuild(out: Path, faces_dir: Path, keys: list[str] | None, join: float | N
             print(f"{key}: can't rebuild ({e})")
             continue
         Scanner.match(faces, refs, people)
-        spans, quality = settle(faces, refs, people, chapters, meta["step"], join=join, keep=keep, cuts=meta["cuts"] if cut_stop else None)
+        spans, quality = settle(faces, refs, people, chapters, meta["step"], join=join, keep=keep, cuts=meta["cuts"] if cut_stop else None, group=group, film_cuts=meta["cuts"])
         result = {
             **{k: v for k, v in had.items() if k not in ("spans", "quality", "chapters", "people")},
             "v": 1, "scanner": SCANNER, "ratingKey": key, "animated": False,
@@ -1685,6 +1789,8 @@ def main(argv=None):
     ap.add_argument("--span-join", type=float, help=f"--rebuild: longest gap in seconds a span bridges (default {SPAN_JOIN:g})")
     ap.add_argument("--span-keep", type=float, default=NAME_AT, help=f"--rebuild: weakest span written (default {NAME_AT}; Liquiflux names from 0.45)")
     ap.add_argument("--pose-penalty", action="store_true", help="--rebuild: count side-on faces for less, as rev 1 did")
+    ap.add_argument("--group", action="store_true", help="--rebuild: also name faces by their face track and their closest sure faces in the film, one face per actor per frame")
+    ap.add_argument("--boot-n", type=int, help=f"--rebuild: the film's own surest faces added to each actor's references (default {BOOT_N})")
     ap.add_argument("--det-use", type=float, help=f"--rebuild: name faces from this detector score (default {DET_USE}; sidecars keep faces from {DET_KEEP})")
     ap.add_argument("--cut-stop", action="store_true", help="--rebuild: spans never bridge a shot cut and end at it")
     ap.add_argument("--proof", type=Path, help="write per-actor contact sheets of matched faces here")
@@ -1700,7 +1806,7 @@ def main(argv=None):
     if a.rebuild:
         if not a.faces:
             ap.error("--rebuild needs the face sidecars (--faces)")
-        return rebuild(a.out, a.faces, a.item or None, join=a.span_join, keep=a.span_keep, pose_penalty=a.pose_penalty, cut_stop=a.cut_stop, det_use=a.det_use)
+        return rebuild(a.out, a.faces, a.item or None, join=a.span_join, keep=a.span_keep, pose_penalty=a.pose_penalty, cut_stop=a.cut_stop, det_use=a.det_use, group=a.group, boot_n=a.boot_n)
     tmdb_file = Path(__file__).with_name("tmdb-key.txt")
     if not a.tmdb and tmdb_file.exists():
         a.tmdb = tmdb_file.read_text(encoding="utf-8-sig").strip() or None

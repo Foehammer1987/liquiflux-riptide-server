@@ -1,5 +1,31 @@
 # Changelog
 
+## 0.10.1
+
+Scanner rev 2: denser, cleaner timelines. Served timelines keep the same format, so every
+Liquiflux (including Samsung 1.0.16 and Roku) reads them as before.
+
+- **The frame at each sample time.** The scanner decoded keyframes only, so films whose
+  keyframes are 5-10 s apart were looked at every 5-10 s instead of every 2.5 s (half the library
+  read under 50% of its planned frames). It now decodes the reference frames and takes the one at
+  each sample time (`RIPTIDE_DECODE=ref`; `all` decodes every frame, `key` is the old behaviour).
+- **Several photos per actor with a TMDB key.** Found through the film's own TMDB credits (no
+  mix-ups between actors with the same name), up to 8 per actor, group shots left out, photos that
+  disagree with the rest dropped, and their average used as one more reference. A TMDB set that
+  doesn't look like Plex's photo is ignored. v4 read access tokens work too (sent as a header).
+  Without a key the log now says so: matching then uses Plex's one photo per actor.
+- **Face sidecars.** Every face a scan sees (time, actor, similarity, next-best, size, detector
+  score, signature) is kept in `cache/faces/<ratingKey>.npz`, so `riptide_scan.py --rebuild`
+  can redo the spans and matching later without the video.
+- **Rescanning older scans:** `RIPTIDE_REDO=weak` rescans, a batch at a time after new films,
+  films scanned before rev 2 that read under 70% of their frames; `RIPTIDE_REDO=old` all of
+  them. Resumable: each film done is stamped `"rev": 2`.
+- Titles Plex has no cast for (home videos, game clips) get a `"skipped": "nocast"` timeline
+  instead of failing every run and sitting in the retry list for ever. They're looked at again
+  once a day, and scanned if Plex gets a cast for them.
+- Pack import: a timeline rebuilt from its sidecar (`"rebuilt"` later than the server's copy)
+  replaces it.
+
 ## 0.10.0
 
 X-Ray is now **Riptide** (Liquiflux Riptide). Installs from before the rename keep working; see

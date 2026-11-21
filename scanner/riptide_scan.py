@@ -44,6 +44,22 @@ except ImportError:  # run on its own, without the rest of the scanner folder
 SCANNER = "liquiflux-xray 1"
 ANIMATED = {"animation", "anime"}
 
+# What this scanner does differently from the files already out there, stamped in each timeline
+# as "rev" (files from before it have none, read as 1). The served format is unchanged, so every
+# Liquiflux reads either; "rev" only tells the scanner which films a rescan still has to do.
+#   1: one keyframe per sample (thin wherever keyframes are far apart), one Plex photo per actor
+#      unless a TMDB key was given.
+#   2: the frame at each sample time; several cleaned-up photos per actor with a TMDB key; every
+#      face kept in a sidecar file so timelines can be rebuilt without the video.
+SCAN_REV = 2
+
+# Films whose first pass read under this share of the frames it meant to are "weak": --redo weak
+# rescans them (and every film without a timeline).
+WEAK_AT = 0.7
+
+# Photos kept per actor (TMDB's, plus Plex's own).
+MAX_PHOTOS = 8
+
 # The weakest span written. Liquiflux itself names people from 0.45.
 NAME_AT = 0.55
 
@@ -230,7 +246,7 @@ class Plex:
         return patiently(path.rsplit("/", 1)[-1], call)
 
     def item(self, key: str) -> dict:
-        return self.get(f"/library/metadata/{key}", includeChapters=1, includeMarkers=1)["Metadata"][0]
+        return self.get(f"/library/metadata/{key}", includeChapters=1, includeMarkers=1, includeGuids=1)["Metadata"][0]
 
     def movies(self, section: str) -> list[dict]:
         return self.get(f"/library/sections/{section}/all", type=1, sort="addedAt:desc").get("Metadata", [])
@@ -254,27 +270,119 @@ class Plex:
         return opts
 
 
+def tmdb_ids(item: dict) -> tuple[str, str] | None:
+    """("movie" or "tv", TMDB id) from a Plex item's guids (tmdb://123), or None."""
+    for g in item.get("Guid", []) or []:
+        m = re.fullmatch(r"tmdb://(\d{1,10})", str(g.get("id", "")))
+        if m:
+            return ("tv" if item.get("type") in ("show", "episode", "season") else "movie", m.group(1))
+    return None
+
+
 class Tmdb:
-    """More photos of each actor than Plex's one, when a TMDB API key (v3) is given."""
+    """More photos of each actor than Plex's one, when a TMDB key is given: a v3 API key, or a
+    v4 read access token (sent as a header, never in a URL). The key is never printed: it joins
+    the secrets every log line is cleaned of.
+
+    Actors are found through the title's own TMDB credits when Plex knows the title's TMDB id,
+    so two actors with the same name aren't mixed up; by a name search otherwise."""
+
+    API = "https://api.themoviedb.org/3"
 
     def __init__(self, key: str | None):
-        self.key = key
+        self.key = (key or "").strip() or None
         self.http = requests.Session()
+        self.bearer = bool(self.key and self.key.startswith("eyJ"))
+        if self.key:
+            _SECRETS.add(self.key)
+            if self.bearer:
+                self.http.headers["Authorization"] = f"Bearer {self.key}"
+        self._credits: dict[tuple[str, str], dict[str, int]] = {}
+        self.failed = 0
 
-    def photos(self, name: str, limit: int = 6) -> list[str]:
+    def _get(self, path: str, **params) -> dict:
+        if not self.bearer:
+            params["api_key"] = self.key
+        r = self.http.get(self.API + path, params=params, timeout=20)
+        r.raise_for_status()
+        return r.json()
+
+    def credits(self, title: tuple[str, str] | None) -> dict[str, int]:
+        """Actor name (casefolded) to TMDB person id, from a title's credits."""
+        if not self.key or not title:
+            return {}
+        if title not in self._credits:
+            kind, tid = title
+            try:
+                j = self._get(f"/{kind}/{tid}/aggregate_credits" if kind == "tv" else f"/{kind}/{tid}/credits")
+                self._credits[title] = {str(c.get("name", "")).casefold(): int(c["id"]) for c in j.get("cast", []) if c.get("id")}
+            except Exception as e:  # noqa: BLE001 - falls back to name search
+                print(f"  tmdb credits: {redact(e)}")
+                self._credits[title] = {}
+        return self._credits[title]
+
+    def person(self, name: str, title: tuple[str, str] | None = None) -> int | None:
         if not self.key:
+            return None
+        pid = self.credits(title).get(name.casefold())
+        if pid:
+            return pid
+        try:
+            r = self._get("/search/person", query=name)
+            hits = [p for p in r.get("results", []) if str(p.get("name", "")).casefold() == name.casefold()] or r.get("results", [])[:1]
+            return int(hits[0]["id"]) if hits else None
+        except Exception as e:  # noqa: BLE001 - extra photos are a bonus
+            self.failed += 1
+            print(f"  tmdb {name}: {redact(e)}")
+            return None
+
+    def photos(self, pid: int | None, limit: int = MAX_PHOTOS) -> list[str]:
+        if not self.key or not pid:
             return []
         try:
-            r = self.http.get("https://api.themoviedb.org/3/search/person", params={"api_key": self.key, "query": name}, timeout=20).json()
-            hits = [p for p in r.get("results", []) if p.get("name", "").lower() == name.lower()] or r.get("results", [])[:1]
-            if not hits:
-                return []
-            imgs = self.http.get(f"https://api.themoviedb.org/3/person/{hits[0]['id']}/images", params={"api_key": self.key}, timeout=20).json()
+            imgs = self._get(f"/person/{pid}/images")
             profiles = sorted(imgs.get("profiles", []), key=lambda p: -p.get("vote_count", 0))[:limit]
             return [f"https://image.tmdb.org/t/p/w342{p['file_path']}" for p in profiles]
         except Exception as e:  # noqa: BLE001 - extra photos are a bonus
-            print(f"  tmdb {name}: {e}")
+            self.failed += 1
+            print(f"  tmdb person {pid}: {redact(e)}")
             return []
+
+
+def clean_refs(plex: np.ndarray | None, extra: list[np.ndarray], keep: int = MAX_PHOTOS) -> np.ndarray:
+    """One actor's photo signatures, cleaned: TMDB's photos that disagree with the rest (a
+    different person, a costume, a bad crop) are dropped, at most [keep] are kept, and with three
+    or more their average joins them as one more reference (steadier than any single photo).
+
+    If TMDB's photos as a group don't look like Plex's own photo, TMDB found someone else of
+    that name, and only Plex's photo is used."""
+    def unit(v):
+        return v / max(float(np.linalg.norm(v)), 1e-6)
+
+    if extra:
+        E = np.stack(extra)
+        if len(E) >= 3:
+            c = unit(E.mean(0))
+            s = E @ c
+            ok = s >= max(0.35, float(np.median(s)) - 0.2)
+            if ok.sum() >= 2:
+                E = E[ok]
+        if plex is not None and float(unit(E.mean(0)) @ plex) < 0.3:
+            E = np.zeros((0, 512), np.float32)
+        extra = list(E)
+    embs = ([plex] if plex is not None else []) + extra
+    if not embs:
+        return np.zeros((0, 512), dtype=np.float32)
+    E = np.stack(embs).astype(np.float32)
+    if len(E) > keep:
+        c = unit(E.mean(0))
+        # Plex's own photo always stays; the rest by how well they agree.
+        order = np.argsort(-(E @ c))
+        first = [0] if plex is not None else []
+        E = E[first + [int(i) for i in order if int(i) not in first][: keep - len(first)]]
+    if len(E) >= 3:
+        E = np.concatenate([E, unit(E.mean(0))[None]])
+    return E.astype(np.float32)
 
 
 # --------------------------------------------------------------------------- animation check
@@ -346,6 +454,7 @@ class Person:
     thumb: str | None
     roles: int = 1  # characters this actor plays: more than one can share a frame (twins by VFX)
     alike: list[int] = field(default_factory=list)  # cast too alike to tell apart (real twins)
+    tmdb: int | None = None  # TMDB person id, when a TMDB key found one
 
 
 def cast_from(roles: list[dict], limit: int = 60) -> list[Person]:
@@ -398,6 +507,7 @@ class Face:
     person: int = -1
     sim: float = 0.0
     best: float = 0.0  # closest any cast photo came, matched or not (under ~0.2: not in the cast list)
+    second: float = 0.0  # closest the next-best actor came, for the matched actor
     w: int = 0  # width of the frame it was found in
     conf: float = 0.0
 
@@ -440,6 +550,7 @@ class Scan:
     step: float
     width: int
     faces: dict[float, list[Face]] = field(default_factory=dict)  # by sample time
+    planned: int = 0  # sample times the first pass meant to read (intro and credits left out)
 
 
 @dataclass
@@ -489,18 +600,213 @@ def face_confidence(f: Face, second: float) -> float:
     return float(match * (0.35 + 0.65 * margin) * (0.5 + 0.5 * size) * (0.6 + 0.4 * det) * (0.6 + 0.4 * f.frontal))
 
 
+def build_spans(faces: dict[float, list[Face]], people: int, step: float) -> list[list]:
+    """Runs of frames where the same actor was matched become one span. Its confidence is
+    the mean of its three best faces, scaled by how many frames agreed (one frame alone
+    counts for about 75%, three for about 90%)."""
+    out = []
+    times = sorted(faces)
+    gap = step * 2.5
+    for p in range(people):
+        hits = [(t, f.conf) for t in times for f in faces[t] if f.person == p and f.conf >= 0.15]
+        run: list[tuple[float, float]] = []
+        for hit in hits + [(math.inf, 0.0)]:
+            if run and hit[0] - run[-1][0] > gap:
+                best = sorted((c for _, c in run), reverse=True)[:3]
+                agree = 1 - math.exp(-len(run) / 2)
+                conf = sum(best) / len(best) * (0.55 + 0.45 * agree)
+                # Liquiflux names people from 0.45, but on the test films wrong and
+                # doubtful matches scored 0.45-0.56 and all at 0.6 and up were right, so
+                # spans under 0.55 aren't written at all.
+                if conf >= NAME_AT:
+                    out.append([round(max(0.0, run[0][0] - step / 2), 1), round(run[-1][0] + step / 2, 1), p, round(conf, 3)])
+                run = []
+            run.append(hit)
+    return sorted(out)
+
+
+def sampled_share(d: dict) -> float | None:
+    """The share of its planned frames a timeline's first pass read (None: not a scan). Files
+    from before rev 2 don't say what was planned: runtime over step stands in for it."""
+    stats, step = d.get("stats") or {}, d.get("step") or 2.5
+    frames = stats.get("frames")
+    if not isinstance(frames, (int, float)) or d.get("animated") or d.get("skipped"):
+        return None
+    planned = stats.get("planned")
+    if not planned:
+        ends = [c.get("end", 0) for c in d.get("chapters") or []] + [s[1] for s in d.get("spans") or [] if len(s) >= 2]
+        planned = max(ends, default=0) / step
+    return frames / planned if planned else None
+
+
+def needs_redo(d: dict, mode: str | None) -> bool:
+    """Whether --redo [mode] scans a title with timeline [d] again: "old" every scan made before
+    this scanner's rev, "weak" only those whose first pass read under WEAK_AT of its frames.
+    Skipped and animated titles keep their own rules."""
+    if not mode or (d.get("rev") or 1) >= SCAN_REV:
+        return False
+    share = sampled_share(d)
+    if share is None:
+        return False
+    return mode == "old" or (mode == "weak" and share < WEAK_AT)
+
+
+def settle(faces: dict[float, list[Face]], refs: list[np.ndarray], people: list[Person], chapters: list[Chapter], step: float) -> tuple[list[list], float]:
+    """The last steps of a title, from its faces: learns the film's look, matches again, rates
+    the chapters, builds the spans and the file's quality. Shared by a scan and --rebuild."""
+    # The surest faces from this title become more photos of each actor (their look in this
+    # film: age, makeup, lighting), then everything is matched again.
+    boot = []
+    for i, r in enumerate(refs):
+        sure = sorted((f for fs in faces.values() for f in fs if f.person == i and f.conf >= 0.75), key=lambda f: -f.conf)[:30]
+        # Not for lookalikes: one twin's faces would teach the other's to match too.
+        boot.append(np.concatenate([r, np.stack([f.emb for f in sure])]) if len(sure) >= 3 and not people[i].alike else r)
+    Scanner.match(faces, boot, people)
+    for ch in chapters:
+        Scanner.rate(ch, faces)
+    spans = build_spans(faces, len(people), step)
+    # How far to trust the whole file: its chapters' confidence, weighted by their faces.
+    # Liquiflux ignores a file below 0.45 and shows the cast list instead.
+    judged = [c for c in chapters if c.confidence is not None]
+    weight = sum(c.faces for c in judged)
+    quality = sum(c.confidence * c.faces for c in judged) / weight if weight else 0.0
+    # A lead with no usable photo can't be named at all, so "in this scene" would leave them
+    # out: scale by how many of the top five billed have one.
+    top = refs[:5]
+    return spans, round(quality * (sum(1 for r in top if len(r)) / len(top) if top else 0), 3)
+
+
+# --------------------------------------------------------------------------- face sidecars
+#
+# <faces>/<ratingKey>.npz, written next to each scan (not part of packs or what the server
+# serves): every face the scan saw, with its signature, so the span rules, thresholds and the
+# matching itself can be redone later (--rebuild) without reading the video again.
+#
+#   meta        JSON text: {"v":1, "rev", "step", "planned", "people":[{tag,id,role,roles,alike,tmdb}],
+#               "chapters":[{title,start,end,rescanned}]}
+#   frames      float32 [S]      every sample time read, faces or not
+#   t           float32 [F]      each face's sample time
+#   box         float32 [F,4]    in the pixels of the frame it was found in (width w)
+#   w           int32   [F]
+#   det, h_rel, h_px, frontal    float32 [F]
+#   person      int16   [F]      the actor it was matched to at the end (-1: nobody)
+#   sim, second, best, conf      float32 [F]   that match; the next-best actor; closest any actor came; weight
+#   emb         float16 [F,512]  the face's signature
+#   ref         float16 [R,512]  the cast photos' signatures, ref_owner int16 [R] whose they are
+#
+# Loaded with allow_pickle=False; float16 signatures match to within 0.001.
+
+FACES_V = 1
+
+
+def save_faces(path: Path, scan: Scan, refs: list[np.ndarray], people: list[Person], chapters: list[Chapter]) -> None:
+    fs = [f for t in sorted(scan.faces) for f in scan.faces[t]]
+    meta = {
+        "v": FACES_V, "rev": SCAN_REV, "step": scan.step, "planned": scan.planned,
+        "people": [{"tag": p.tag, "id": p.id, "role": p.role, "roles": p.roles, "alike": p.alike, "tmdb": p.tmdb} for p in people],
+        "chapters": [{"title": c.title, "start": c.start, "end": c.end, "rescanned": c.rescanned} for c in chapters],
+    }
+
+    def col(name, dtype):
+        return np.array([getattr(f, name) for f in fs], dtype=dtype)
+
+    R = [r for r in refs if len(r)]
+    arrays = {
+        "meta": np.array(json.dumps(meta, ensure_ascii=False)),
+        "frames": np.array(sorted(scan.faces), dtype=np.float32),
+        "t": col("t", np.float32),
+        "box": np.array([f.box for f in fs], dtype=np.float32).reshape(-1, 4),
+        "w": col("w", np.int32),
+        "det": col("det", np.float32), "h_rel": col("h_rel", np.float32), "h_px": col("h_px", np.float32), "frontal": col("frontal", np.float32),
+        "person": col("person", np.int16), "sim": col("sim", np.float32), "second": col("second", np.float32), "best": col("best", np.float32), "conf": col("conf", np.float32),
+        "emb": np.array([f.emb for f in fs], dtype=np.float16).reshape(-1, 512),
+        "ref": (np.concatenate(R) if R else np.zeros((0, 512))).astype(np.float16),
+        "ref_owner": np.concatenate([np.full(len(r), i) for i, r in enumerate(refs)] or [np.zeros(0)]).astype(np.int16),
+    }
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.npz")
+    np.savez_compressed(tmp, **arrays)
+    os.replace(tmp, path)
+
+
+def load_faces(path: Path) -> tuple[dict, dict[float, list[Face]], list[np.ndarray], list[Person], list[Chapter]]:
+    """(meta, faces by sample time, refs per person, people, chapters) from a sidecar."""
+    with np.load(path, allow_pickle=False) as z:
+        meta = json.loads(str(z["meta"]))
+        if meta.get("v") != FACES_V:
+            raise ValueError(f"{path.name}: sidecar v{meta.get('v')}, this scanner reads v{FACES_V}")
+        faces: dict[float, list[Face]] = {float(t): [] for t in z["frames"]}
+        emb = z["emb"].astype(np.float32)
+        emb /= np.maximum(np.linalg.norm(emb, axis=1, keepdims=True), 1e-6)
+        for i in range(len(z["t"])):
+            t = float(z["t"][i])
+            f = Face(t=t, box=z["box"][i].copy(), det=float(z["det"][i]), kps=np.zeros((5, 2), np.float32), emb=emb[i], h_rel=float(z["h_rel"][i]), h_px=float(z["h_px"][i]), frontal=float(z["frontal"][i]), w=int(z["w"][i]))
+            faces.setdefault(t, []).append(f)
+        people = [Person(p["tag"], p.get("id"), p.get("role"), None, roles=p.get("roles", 1), alike=list(p.get("alike") or []), tmdb=p.get("tmdb")) for p in meta["people"]]
+        ref, owner = z["ref"].astype(np.float32), z["ref_owner"]
+        ref /= np.maximum(np.linalg.norm(ref, axis=1, keepdims=True), 1e-6)
+        refs = [ref[owner == i] for i in range(len(people))]
+    chapters = [Chapter(c["start"], c["end"], c.get("title", ""), rescanned=bool(c.get("rescanned"))) for c in meta["chapters"]]
+    return meta, faces, refs, people, chapters
+
+
+def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None) -> int:
+    """Rewrites the timelines in [out] from their sidecars in [faces_dir] with the scanner's
+    current matching and span rules; no Plex, models or video needed. A timeline without a
+    sidecar (made before rev 2) is left alone."""
+    done = 0
+    for path in sorted(faces_dir.glob("*.npz")):
+        key = path.stem
+        if keys and key not in keys:
+            continue
+        dest = out / f"{key}.json"
+        try:
+            had = json.loads(dest.read_text(encoding="utf-8")) if dest.exists() else {}
+            meta, faces, refs, people, chapters = load_faces(path)
+        except (OSError, ValueError, KeyError) as e:
+            print(f"{key}: can't rebuild ({e})")
+            continue
+        Scanner.match(faces, refs, people)
+        spans, quality = settle(faces, refs, people, chapters, meta["step"])
+        result = {
+            **{k: v for k, v in had.items() if k not in ("spans", "quality", "chapters", "people")},
+            "v": 1, "scanner": SCANNER, "ratingKey": key, "animated": False,
+            "rev": had.get("rev", meta.get("rev", SCAN_REV)),
+            "quality": quality,
+            "people": [{"tag": p.tag, "id": p.id, "role": p.role, **({"alike": p.alike} if p.alike else {})} for p in people],
+            "spans": spans,
+            "chapters": [{"title": c.title, "start": round(c.start, 1), "end": round(c.end, 1), "confidence": c.confidence, "rescanned": c.rescanned, "faces": c.faces} for c in chapters],
+            "rebuilt": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        }
+        out.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(".tmp")
+        tmp.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
+        os.replace(tmp, dest)
+        done += 1
+        print(f"{result.get('title', key)}: rebuilt, {len(spans)} spans, quality {quality}")
+    print(f"rebuilt {done} timeline(s)")
+    return 0
+
+
 class Scanner:
-    def __init__(self, models: Path, plex: Plex, tmdb: Tmdb, cache: Path, step: float, width: int, proof: Path | None = None, readers: int = 3):
+    def __init__(self, models: Path, plex: Plex, tmdb: Tmdb, cache: Path, step: float, width: int, proof: Path | None = None, readers: int = 3, faces: Path | None = None, redo: str | None = None):
         self.det = Detector(models / "det_10g.onnx")
         self.emb = Embedder(models / "w600k_r50.onnx")
         self.plex, self.tmdb, self.cache = plex, tmdb, cache
         self.step, self.width, self.proof, self.readers = step, width, proof, readers
+        self.faces_dir, self.redo = faces, redo
+        self.decode = (_setting("DECODE", "ref") or "ref").lower()
+        if self.decode not in ("ref", "all", "key"):
+            print(f"RIPTIDE_DECODE={self.decode} isn't ref, all or key; using ref")
+            self.decode = "ref"
         (cache / "people").mkdir(parents=True, exist_ok=True)
         self.read_errors: list[float] = []  # where reading the current film broke off
 
     # ---- reference photos
 
-    def _photo_faces(self, url: str) -> np.ndarray | None:
+    def _photo_faces(self, url: str) -> tuple[np.ndarray, bool] | None:
+        """The signature of the biggest face in a photo, and whether another face in it is
+        nearly as big (a group shot, so it may not be the actor's face). None: no face."""
         mine = url.startswith(self.plex.url)
         try:
             def call():
@@ -529,19 +835,27 @@ class Scanner:
                 break
         if not faces:
             return None
-        _box, _, kps = max(faces, key=lambda f: (f[0][2] - f[0][0]) * (f[0][3] - f[0][1]))
-        return self.emb.embed(img, [kps])[0]
+        def area(f):
+            return float((f[0][2] - f[0][0]) * (f[0][3] - f[0][1]))
 
-    def references(self, p: Person) -> np.ndarray:
-        """Signatures of [p]'s face from their photos, cached by name."""
-        name = hashlib.sha1(f"{p.tag}|{p.thumb}|{bool(self.tmdb.key)}|sizes2".encode()).hexdigest()[:16]
+        faces = sorted(faces, key=area, reverse=True)
+        crowded = len(faces) > 1 and area(faces[1]) >= 0.25 * area(faces[0])
+        return self.emb.embed(img, [faces[0][2]])[0], crowded
+
+    def references(self, p: Person, title: tuple[str, str] | None = None) -> np.ndarray:
+        """Signatures of [p]'s face from their photos (see clean_refs), cached by actor.
+
+        Plex's photo is used even if it shows others too (it's the only one Plex has); a TMDB
+        photo with another face nearly as big is left out."""
+        p.tmdb = self.tmdb.person(p.tag, title) if self.tmdb.key else None
+        name = hashlib.sha1(f"{p.tag}|{p.thumb}|{p.tmdb or 'none'}|refs3".encode()).hexdigest()[:16]
         f = self.cache / "people" / f"{name}.npy"
         if f.exists():
-            return np.load(f)
-        urls = ([self.plex.photo(p.thumb)] if p.thumb else []) + self.tmdb.photos(p.tag)
-        embs = [e for e in (self._photo_faces(u) for u in urls) if e is not None]
-        arr = np.stack(embs) if embs else np.zeros((0, 512), dtype=np.float32)
-        if not embs:
+            return np.load(f, allow_pickle=False)
+        plex = self._photo_faces(self.plex.photo(p.thumb)) if p.thumb else None
+        extra = [r[0] for r in (self._photo_faces(u) for u in self.tmdb.photos(p.tmdb)) if r is not None and not r[1]]
+        arr = clean_refs(plex[0] if plex else None, extra)
+        if not len(arr):
             return arr  # not cached: a later run (or a better photo in Plex) may find a face
         # Several workers may meet the same actor at once: write aside, then swap in whole.
         tmp = f.with_name(f"{f.stem}.{os.getpid()}.npy")
@@ -603,8 +917,16 @@ class Scanner:
             stop.set()
 
     def _frames(self, src: str, times: list[float], width: int):
-        """[frames] for one reader, in order. Only keyframes are decoded, so a 4K file costs
-        one picture per sample, not every frame.
+        """[frames] for one reader, in order.
+
+        Which pictures are decoded (RIPTIDE_DECODE):
+          ref (default) - every picture other frames are built from (all but the throwaway
+                          B-frames), and for each sample time the first one at or after it:
+                          within a frame or two of the time.
+          all           - every picture; the sample time's own frame.
+          key           - keyframes only (scanner rev 1). Cheapest, but a film whose keyframes
+                          are 5-10 s apart got one look every 5-10 s, not every [step].
+        In ref and all modes each frame is handed back under its sample time.
 
         Two ways to reach them. Seeking to each time fetches a burst of the file around it
         (measured on a test PC: ~74 MB/s pulled for a 2.7 Mbps film, mostly thrown away).
@@ -615,16 +937,21 @@ class Scanner:
             return
         with self._open(src) as c:
             v = c.streams.video[0]
-            v.codec_context.skip_frame = "NONKEY"
+            key = self.decode == "key"
+            v.codec_context.skip_frame = "NONKEY" if key else "NONREF" if self.decode == "ref" else "DEFAULT"
             tb = float(v.time_base)
             rate = (c.bit_rate or 20_000_000) / 8  # bytes a second
             span = max(times[-1] - times[0], 1.0)
             per_seek = max(4_000_000, rate * 4)
             through = rate * span <= len(times) * per_seek
-            # Frame threading holds pictures back a few packets, which reading straight
-            # through can't wait for; slice threading hands each one back at once.
-            v.thread_type = "SLICE" if through else "AUTO"
-            frames = self._through(c, v, tb, times) if through else self._seeking(c, v, tb, times)
+            # Keyframes alone: frame threading holds pictures back a few packets, which reading
+            # straight through can't wait for, so slice threading hands each one back at once.
+            # Decoding every picture keeps the decoder fed, so frame threading pays.
+            v.thread_type = "SLICE" if key and through else "AUTO"
+            if key:
+                frames = self._through(c, v, tb, times) if through else self._seeking(c, v, tb, times)
+            else:
+                frames = self._through_dense(c, v, tb, times) if through else self._seeking_dense(c, v, tb, times)
             for at, frame in frames:
                 h = round(frame.height * width / frame.width / 2) * 2
                 yield at, frame.reformat(width=width, height=h, format="bgr24").to_ndarray()
@@ -698,6 +1025,71 @@ class Scanner:
         except av.error.FFmpegError:
             pass
 
+    def _through_dense(self, c, v, tb: float, times: list[float]):
+        """Reads from the keyframe before the first time to the last time, decoding as it goes,
+        and hands back for each time the first decoded picture at or after it, if one comes
+        within half a step (none there: a gap in the file, and that time is skipped)."""
+        tol = self.step / 2
+        if times[0] > tol:
+            try:
+                c.seek(int((times[0] - tol) / tb), stream=v, backward=True, any_frame=False)
+            except av.error.FFmpegError:
+                pass
+        i, n = 0, len(times)
+
+        def pick(f):
+            """The sample time [f] stands for, or None."""
+            nonlocal i
+            if f.pts is None:
+                return None
+            at = float(f.pts * tb)
+            hit = None
+            while i < n and at >= times[i] - 0.02:
+                if hit is None and at <= times[i] + tol:
+                    hit = times[i]
+                i += 1
+            return hit
+
+        try:
+            for pkt in c.demux(v):
+                if i >= n:
+                    break
+                try:
+                    decoded = v.codec_context.decode(pkt)
+                except av.error.FFmpegError:
+                    continue  # one broken packet: the next keyframe recovers
+                for f in decoded:
+                    t = pick(f)
+                    if t is not None:
+                        yield t, f
+        except av.error.FFmpegError as e:
+            print(f"  read stopped at {times[min(i, n - 1)]:.0f}s: {redact(e)}")
+            self.read_errors.append(times[min(i, n - 1)])
+        try:
+            for f in v.codec_context.decode(None):
+                t = pick(f)
+                if t is not None:
+                    yield t, f
+        except av.error.FFmpegError:
+            pass
+
+    def _seeking_dense(self, c, v, tb: float, times: list[float]):
+        """For each time: seek to the keyframe before it and decode up to it."""
+        tol = self.step / 2
+        for t in times:
+            try:
+                c.seek(int(t / tb), stream=v, backward=True, any_frame=False)
+                for f in c.decode(v):
+                    if f.pts is None:
+                        continue
+                    at = float(f.pts * tb)
+                    if at >= t - 0.02:
+                        if at <= t + tol:
+                            yield t, f
+                        break
+            except av.error.FFmpegError:
+                continue
+
     def analyse(self, img: np.ndarray, t: float) -> list[Face]:
         found = self.det.detect(img)
         if not found:
@@ -757,7 +1149,7 @@ class Scanner:
                 if cols.any():
                     per[:, j] = sims[:, cols].max(axis=1)
             for i, f in enumerate(fs):
-                f.person, f.sim, f.conf, f.best = -1, 0.0, 0.0, float(per[i].max())
+                f.person, f.sim, f.conf, f.second, f.best = -1, 0.0, 0.0, 0.0, float(per[i].max())
             pairs = sorted(((per[i, j], i, j) for i in range(len(fs)) for j in range(n) if per[i, j] >= 0.28), reverse=True)
             taken_f, taken_p = set(), set()
             for s, i, j in pairs:
@@ -768,6 +1160,7 @@ class Scanner:
                 f = fs[i]
                 f.person, f.sim = j, float(s)
                 second = max([per[i, k] for k in range(n) if k != j and k not in alike.get(j, ())] or [0.0])
+                f.second = float(second)
                 f.conf = face_confidence(f, float(second))
 
     # ---- chapters
@@ -792,28 +1185,7 @@ class Scanner:
     # ---- spans
 
     def spans(self, faces: dict[float, list[Face]], people: int) -> list[list]:
-        """Runs of frames where the same actor was matched become one span. Its confidence is
-        the mean of its three best faces, scaled by how many frames agreed (one frame alone
-        counts for about 75%, three for about 90%)."""
-        out = []
-        times = sorted(faces)
-        gap = self.step * 2.5
-        for p in range(people):
-            hits = [(t, f.conf) for t in times for f in faces[t] if f.person == p and f.conf >= 0.15]
-            run: list[tuple[float, float]] = []
-            for hit in hits + [(math.inf, 0.0)]:
-                if run and hit[0] - run[-1][0] > gap:
-                    best = sorted((c for _, c in run), reverse=True)[:3]
-                    agree = 1 - math.exp(-len(run) / 2)
-                    conf = sum(best) / len(best) * (0.55 + 0.45 * agree)
-                    # Liquiflux names people from 0.45, but on the test films wrong and
-                    # doubtful matches scored 0.45-0.56 and all at 0.6 and up were right, so
-                    # spans under 0.55 aren't written at all.
-                    if conf >= NAME_AT:
-                        out.append([round(max(0.0, run[0][0] - self.step / 2), 1), round(run[-1][0] + self.step / 2, 1), p, round(conf, 3)])
-                    run = []
-                run.append(hit)
-        return sorted(out)
+        return build_spans(faces, people, self.step)
 
     # ---- one title
 
@@ -835,10 +1207,12 @@ class Scanner:
         title = item.get("title", key)
         genres = {g.get("tag", "").lower() for g in item.get("Genre", [])}
         roles = item.get("Role", [])
+        tmdb_title = tmdb_ids(item)
         if item.get("type") == "episode" and item.get("grandparentRatingKey"):
             show = self.plex.item(item["grandparentRatingKey"])
             genres |= {g.get("tag", "").lower() for g in show.get("Genre", [])}
             roles = roles + [r for r in show.get("Role", []) if r.get("tag") not in {x.get("tag") for x in roles}]
+            tmdb_title = tmdb_ids(show)
         dest = out / f"{key}.json"
         people = cast_from(roles)
         cast_ids = sorted(p.id for p in people if p.id is not None)
@@ -848,20 +1222,29 @@ class Scanner:
             except (OSError, ValueError):
                 had = {}
             # A title skipped because its faces weren't the cast's, or its cast had no usable
-            # photos, is tried again once Plex's cast for it changes (its match was fixed).
-            # (Files from the first version of that rule said "mostly motion capture" instead.)
+            # photos (or none at all), is tried again once Plex's cast for it changes (its match
+            # was fixed). (Files from the first version of that rule said "mostly motion
+            # capture" instead.)
             older = str(had.get("probe", {}).get("reason", "")).startswith("mostly motion capture")
-            if not older and not (had.get("skipped") in ("nomatch", "nophotos") and had.get("castIds") != cast_ids):
+            recast = had.get("skipped") in ("nomatch", "nophotos", "nocast") and had.get("castIds") != cast_ids
+            if not older and not recast and not needs_redo(had, self.redo):
                 print(f"{title}: already scanned")
                 return None
         if not people:
+            # Written, so a library run (and the Unraid scanner's retry list) doesn't try it
+            # again and again: home videos and game clips have no cast. Tried again if Plex
+            # gets a cast for it.
             print(f"{title}: Plex has no cast")
+            if not probe_only:
+                out.mkdir(parents=True, exist_ok=True)
+                dest.write_text(json.dumps({"v": 1, "scanner": SCANNER, "rev": SCAN_REV, "ratingKey": key, "guid": item.get("guid"), "title": title, "animated": False, "skipped": "nocast", "castIds": [], "people": [], "spans": []}), encoding="utf-8")
             return None
 
         clock = time.time()
-        print(f"{title}: {len(people)} cast, fetching photos")
-        refs = [self.references(p) for p in people]
-        print(f"  photos with a usable face: {sum(1 for r in refs if len(r))}/{len(people)}")
+        print(f"{title}: {len(people)} cast, fetching photos{'' if self.tmdb.key else ' (Plex only: no TMDB key)'}")
+        refs = [self.references(p, tmdb_title) for p in people]
+        n_ref = [len(r) - (1 if len(r) >= 4 else 0) for r in refs]  # photos, not counting the average
+        print(f"  photos with a usable face: {sum(1 for r in refs if len(r))}/{len(people)}, {sum(n_ref) / max(1, sum(1 for r in refs if len(r))):.1f} per actor")
         for i, others in lookalikes(refs).items():
             people[i].alike = sorted(others)
             print(f"  lookalikes: {people[i].tag} ~ {', '.join(people[k].tag for k in sorted(others))}")
@@ -872,7 +1255,7 @@ class Scanner:
             # Nobody can be named without a photo: not worth reading the film.
             print("  skipped: no cast photo has a usable face")
             out.mkdir(parents=True, exist_ok=True)
-            dest.write_text(json.dumps({"v": 1, "scanner": SCANNER, "ratingKey": key, "guid": item.get("guid"), "title": title, "animated": False, "skipped": "nophotos", "castIds": cast_ids, "people": [], "spans": []}), encoding="utf-8")
+            dest.write_text(json.dumps({"v": 1, "scanner": SCANNER, "rev": SCAN_REV, "ratingKey": key, "guid": item.get("guid"), "title": title, "animated": False, "skipped": "nophotos", "castIds": cast_ids, "people": [], "spans": []}), encoding="utf-8")
             return None
 
         part = item["Media"][0]["Part"][0]
@@ -893,7 +1276,7 @@ class Scanner:
                 probe.animated, probe.kind, probe.reason = True, "animated", f"tagged {'/'.join(sorted(genres & ANIMATED))}, and {probe.reason}"
         label = {"animated": "animated", "nomatch": "skipped, faces aren't the cast's"}.get(probe.kind, "live action")
         print(f"  {label}: {probe.reason}  ({time.time() - clock:.0f}s)")
-        base = {"v": 1, "scanner": SCANNER, "ratingKey": key, "guid": item.get("guid"), "title": title, "scanned": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        base = {"v": 1, "scanner": SCANNER, "rev": SCAN_REV, "ratingKey": key, "guid": item.get("guid"), "title": title, "scanned": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         if probe_only:
             return {**base, "probe": probe.__dict__}
         if probe.kind in ("animated", "nomatch"):
@@ -904,7 +1287,7 @@ class Scanner:
             dest.write_text(json.dumps({**base, "animated": probe.kind == "animated", **skipped, "probe": probe.__dict__, "people": [], "spans": []}), encoding="utf-8")
             return None
 
-        scan = Scan(self.step, self.width)
+        scan = Scan(self.step, self.width, planned=len(times))
         t0 = time.time()
         self.read_errors.clear()
         for n, (t, img) in enumerate(self.frames(src, times, self.width)):
@@ -966,27 +1349,7 @@ class Scanner:
         scan, refs, people, chapters, base, probe = p.scan, p.refs, p.people, p.chapters, p.base, p.probe
         first, second, clock, dest, src, key = p.first, p.second, p.clock, p.dest, p.src, p.key
 
-        # The surest faces from this title become more photos of each actor (their look in
-        # this film: age, makeup, lighting), then everything is matched again.
-        boot = []
-        for i, r in enumerate(refs):
-            sure = sorted((f for fs in scan.faces.values() for f in fs if f.person == i and f.conf >= 0.75), key=lambda f: -f.conf)[:30]
-            # Not for lookalikes: one twin's faces would teach the other's to match too.
-            boot.append(np.concatenate([r, np.stack([f.emb for f in sure])]) if len(sure) >= 3 and not people[i].alike else r)
-        self.match(scan.faces, boot, people)
-        for ch in chapters:
-            self.rate(ch, scan.faces)
-
-        spans = self.spans(scan.faces, len(people))
-        # How far to trust the whole file: its chapters' confidence, weighted by their faces.
-        # Liquiflux ignores a file below 0.45 and shows the cast list instead.
-        judged = [c for c in chapters if c.confidence is not None]
-        weight = sum(c.faces for c in judged)
-        quality = sum(c.confidence * c.faces for c in judged) / weight if weight else 0.0
-        # A lead with no usable photo can't be named at all, so "in this scene" would leave
-        # them out: scale by how many of the top five billed have one.
-        top = refs[:5]
-        quality = round(quality * (sum(1 for r in top if len(r)) / len(top) if top else 0), 3)
+        spans, quality = settle(scan.faces, refs, people, chapters, self.step)
         result = {
             **base,
             "animated": False,
@@ -1004,8 +1367,12 @@ class Scanner:
                 "firstPassSeconds": round(first),
                 "rescanSeconds": round(second),
                 "totalSeconds": round(time.time() - clock),
+                "planned": scan.planned,
+                "decode": self.decode,
             },
         }
+        if self.faces_dir:
+            save_faces(self.faces_dir / f"{key}.npz", scan, refs, people, chapters)
         dest.parent.mkdir(parents=True, exist_ok=True)
         tmp = dest.with_suffix(".tmp")
         tmp.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
@@ -1069,7 +1436,7 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description="Liquiflux Riptide scanner")
     ap.add_argument("--plex", default=os.environ.get("PLEX_URL"), help="Plex server address (or PLEX_URL)")
     ap.add_argument("--token", default=os.environ.get("PLEX_TOKEN"), help="Plex token (or PLEX_TOKEN, or a plex-token.txt next to this script)")
-    ap.add_argument("--tmdb", default=os.environ.get("TMDB_API_KEY"), help="TMDB v3 API key for extra actor photos (or TMDB_API_KEY)")
+    ap.add_argument("--tmdb", default=os.environ.get("TMDB_API_KEY"), help="TMDB API key (v3) or read access token (v4) for up to 8 photos per actor instead of Plex's one (or TMDB_API_KEY, or a tmdb-key.txt next to this script). Recommended: matches are noticeably better")
     ap.add_argument("--out", required=True, type=Path, help="folder the timelines go to (the one Liquiflux's Riptide server shares)")
     ap.add_argument("--models", type=Path, default=Path(__file__).with_name("models"), help="folder with det_10g.onnx and w600k_r50.onnx")
     ap.add_argument("--cache", type=Path, default=Path(__file__).with_name("cache"))
@@ -1081,6 +1448,9 @@ def main(argv=None):
     ap.add_argument("--step", type=float, default=2.5, help="seconds between sampled frames (default 2.5)")
     ap.add_argument("--width", type=int, default=960, help="first-pass frame width; rescans use double (default 960)")
     ap.add_argument("--force", action="store_true", help="scan again even if a timeline exists")
+    ap.add_argument("--redo", choices=("weak", "old"), help="also scan again films scanned before this scanner's rev: weak = only those whose first pass read under 70%% of its frames (keyframes far apart), old = all of them. Resumable: a film done is stamped with the new rev and skipped next time")
+    ap.add_argument("--faces", help="folder for the face sidecars (<ratingKey>.npz) that --rebuild works from (default: 'faces' beside --out; 'none' to keep none)")
+    ap.add_argument("--rebuild", action="store_true", help="rewrite the timelines in --out from their face sidecars with the current rules (no Plex, models or video), then stop; --item limits it")
     ap.add_argument("--proof", type=Path, help="write per-actor contact sheets of matched faces here")
     ap.add_argument("--overrides", type=Path, default=Path(__file__).with_name("overrides.txt"), help="lines of '<ratingKey> animated' or '<ratingKey> live' for titles the animation check gets wrong")
     ap.add_argument("--probe-only", action="store_true", help="only run the animation check and print its numbers")
@@ -1088,8 +1458,20 @@ def main(argv=None):
     ap.add_argument("--readers", type=int, default=3, help="threads reading and decoding each film ahead of the GPU (default 3)")
     ap.add_argument("--workers", type=int, default=1, help="first-pass worker processes; above 1, one more process works the rescan queue, and the first-pass workers join it when they run out (default 1: one film at a time)")
     a = ap.parse_args(argv)
+    a.faces = None if (a.faces or "").lower() == "none" else Path(a.faces) if a.faces else a.out.parent / "faces"
     if a.retrim:
         return _retrim(a.out)
+    if a.rebuild:
+        if not a.faces:
+            ap.error("--rebuild needs the face sidecars (--faces)")
+        return rebuild(a.out, a.faces, a.item or None)
+    tmdb_file = Path(__file__).with_name("tmdb-key.txt")
+    if not a.tmdb and tmdb_file.exists():
+        a.tmdb = tmdb_file.read_text(encoding="utf-8-sig").strip() or None
+    if a.tmdb:
+        _SECRETS.add(a.tmdb.strip())
+    else:
+        print("No TMDB key: each actor is matched from Plex's one photo. A free TMDB API key (themoviedb.org/settings/api) gives up to 8 photos per actor and noticeably better matches.")
     saved = Path(__file__).with_name("plex-token.txt")
     if not a.token and saved.exists():
         a.token = saved.read_text(encoding="utf-8-sig").strip()
@@ -1123,8 +1505,22 @@ def main(argv=None):
             if len(bits) >= 2 and bits[1] in ("animated", "live"):
                 overrides[bits[0]] = bits[1]
 
+    if a.redo and not a.force:
+        # Only what --redo (or a first scan, or a skipped title's recheck) will actually look
+        # at, so a resumed run doesn't ask Plex about every film.
+        def wanted(key: str) -> bool:
+            f = a.out / f"{key}.json"
+            try:
+                d = json.loads(f.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                return True
+            return d.get("skipped") in ("nomatch", "nophotos", "nocast") or needs_redo(d, a.redo)
+
+        before = len(keys)
+        keys = [k for k in keys if wanted(k)]
+        print(f"--redo {a.redo}: {len(keys)} of {before} titles to look at")
     jobs = [(key, source(key), overrides.get(key)) for key in keys]
-    setup = (a.models, a.plex, a.token, a.tmdb, a.cache, a.step, a.width, a.proof, a.readers)
+    setup = (a.models, a.plex, a.token, a.tmdb, a.cache, a.step, a.width, a.proof, a.readers, a.faces, a.redo)
     done = 0
     if a.workers <= 1:
         _start_worker(*setup)
@@ -1305,11 +1701,11 @@ class _Prefixed:
         self.out.flush()
 
 
-def _start_worker(models, plex_url, token, tmdb, cache, step, width, proof, readers, tag: str = ""):
+def _start_worker(models, plex_url, token, tmdb, cache, step, width, proof, readers, faces=None, redo=None, tag: str = ""):
     global _SC
     if tag:
         sys.stdout = _Prefixed(sys.stdout, tag)
-    _SC = Scanner(models, Plex(plex_url, token), Tmdb(tmdb), cache, step, width, proof, readers)
+    _SC = Scanner(models, Plex(plex_url, token), Tmdb(tmdb), cache, step, width, proof, readers, faces, redo)
     print(f"onnxruntime providers: {_SC.det.s.get_providers()} {_SC.det.s.get_provider_options().get('DmlExecutionProvider', '')}")
 
 

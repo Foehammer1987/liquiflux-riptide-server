@@ -105,7 +105,7 @@ def check_timeline(key: str, raw: bytes) -> dict:
     for k in ("quality",):
         if k in d and d[k] is not None and not _num(d[k]):
             raise PackError(f"timelines/{key}.json has a bad {k}")
-    for k in ("scanned", "guid", "title", "skipped"):
+    for k in ("scanned", "rebuilt", "guid", "title", "skipped"):
         if k in d and d[k] is not None and (not isinstance(d[k], str) or len(d[k]) > 500):
             raise PackError(f"timelines/{key}.json has a bad {k}")
     return d
@@ -136,10 +136,17 @@ def _read(z: zipfile.ZipFile, info: zipfile.ZipInfo, limit: int) -> bytes:
     return data
 
 
+def _stamp(d: dict) -> str | None:
+    """When a timeline was last made: scanned, or rebuilt from its face sidecar (scanner rev 2's
+    --rebuild keeps "scanned" and adds "rebuilt"), whichever is later. Both are ISO UTC times."""
+    times = [str(d[k]) for k in ("scanned", "rebuilt") if isinstance(d.get(k), str) and d.get(k)]
+    return max(times) if times else None
+
+
 def _newer(pack: dict, have: dict | None) -> bool:
     if have is None:
         return True
-    a, b = pack.get("scanned"), have.get("scanned")
+    a, b = _stamp(pack), _stamp(have)
     if a and not b:
         return True
     if not a:

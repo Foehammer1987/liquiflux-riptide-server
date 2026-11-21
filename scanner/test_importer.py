@@ -90,6 +90,19 @@ class T(unittest.TestCase):
         self.assertEqual(list(self.tl.iterdir()), [])
         return r.error
 
+    def test_rev2_timelines(self):
+        """Scanner rev 2 files (rev, stats.planned, a later rebuild, nocast skips) import, and a
+        rebuild of the same scan replaces the server's copy."""
+        (self.tl / "1.json").write_bytes(tl("1", rev=2))
+        nocast = json.dumps({"v": 1, "scanner": importer.SCANNER, "rev": 2, "ratingKey": "3", "animated": False, "skipped": "nocast", "castIds": [], "people": [], "spans": []}).encode()
+        make(self.pack, {"timelines/1.json": tl("1", rev=2, rebuilt="2026-11-02T08:00:00Z", stats={"frames": 2400, "planned": 2410}), "timelines/2.json": tl("2", rev=2), "timelines/3.json": nocast})
+        r = self.run_import()
+        self.assertTrue(r.ok, r.error)
+        self.assertEqual((r.timelines_new, r.timelines_replaced), (2, 1))
+        d = json.loads((self.tl / "1.json").read_text())
+        self.assertEqual((d["rev"], d["rebuilt"], d["stats"]["planned"]), (2, "2026-11-02T08:00:00Z", 2410))
+        self.assertEqual(json.loads((self.tl / "3.json").read_text())["skipped"], "nocast")
+
     def test_pack_magic_old_and_new(self):
         # Packs from X-Ray Desktop and Riptide Desktop use the old magic; the new one is accepted too.
         self.assertEqual(importer.FORMAT, "liquiflux-xray-pack")

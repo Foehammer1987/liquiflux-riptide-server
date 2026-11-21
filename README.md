@@ -234,6 +234,9 @@ Template fields and `.env` (Compose) use the same names.
 | `RIPTIDE_CPUS`, `RIPTIDE_MEMORY` | `8`, `8g` | Container limits for the scanner (templates: Extra Parameters) |
 | `RIPTIDE_REQUIRE_GPU` | `0` | `1` = stop with an error instead of falling back to the CPU |
 | `NVIDIA_VISIBLE_DEVICES` | `all` | A GPU UUID (`nvidia-smi -L`) to pin one GPU |
+| `RIPTIDE_REDO` | empty | `weak` = after new films, rescan films scanned before scanner rev 2 (0.10.1) that read under 70% of their frames; `old` = all of them. Resumable |
+| `RIPTIDE_DECODE` | `ref` | Which frames are decoded: `ref` (the frame at each sample time, skipping only throwaway B-frames), `all`, or `key` (keyframes only, the pre-0.10.1 behaviour: cheaper, but thin where keyframes are far apart) |
+| TMDB key | none | **Recommended.** A file holding a TMDB API key (v3) or read access token (v4), mounted read-only at `/run/secrets/tmdb_key` (or set `TMDB_KEY_FILE` to its path). Gives up to 8 photos per actor instead of Plex's one: noticeably better matches. Unraid: Add another Path, container path `/run/secrets/tmdb_key`, host path e.g. `/mnt/user/appdata/liquiflux-riptide/secrets/tmdb_key`, read only. Free key at themoviedb.org/settings/api |
 | `RIPTIDE_VERSION` | `latest` | (Compose) image tag, e.g. `0.10.0` |
 
 ## How new movies get scanned
@@ -243,9 +246,13 @@ picks up to `RIPTIDE_BATCH` movies with no timeline that were added over 15 minu
 has matched them), and scans them at low priority, matching faces only against each film's
 own Plex cast list. Animated films are detected from their frames and get the cast list only.
 A film that fails is tried again after 1 h, 2 h, 4 h... up to daily. Once a day, films skipped
-as "nomatch" or "nophotos" are looked at again (rescanned only if Plex's cast for them
-changed, e.g. after you fixed the match). Packs dropped into `appdata/liquiflux-riptide/import/`
+as "nomatch", "nophotos" or "nocast" (no cast in Plex: home videos, game clips) are looked at
+again (rescanned only if Plex's cast for them changed, e.g. after you fixed the match). Packs dropped into `appdata/liquiflux-riptide/import/`
 are imported within a minute.
+
+Each scan also keeps every face it saw in `cache/faces/<ratingKey>.npz` (a few MB per film), so
+the timelines can be rebuilt with new rules without reading the films again:
+`docker exec liquiflux-riptide-scanner python -I /app/riptide_scan.py --out /data/timelines --faces /data/cache/faces --rebuild`.
 
 `config/overrides.txt` fixes titles the animation check gets wrong:
 `<ratingKey> animated` or `<ratingKey> live`, one per line.

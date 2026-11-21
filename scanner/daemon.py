@@ -27,6 +27,7 @@ APP = Path(__file__).resolve().parent
 DATA = Path(setting("DATA", "/data"))
 TIMELINES = DATA / "timelines"
 CACHE = DATA / "cache"
+FACES = CACHE / "faces"  # face sidecars (scanner rev 2), to rebuild timelines without video; in the cache mount
 IMPORT = DATA / "import"
 STATUS = DATA / "status" / "status.json"
 STATE = DATA / "status" / "state.json"
@@ -61,6 +62,13 @@ def secret(name: str, env: str) -> str:
         return path.read_text(encoding="utf-8-sig").strip()
     except OSError:
         return ""
+
+
+def _mtime(path: Path) -> float | None:
+    try:
+        return path.stat().st_mtime
+    except OSError:
+        return None
 
 
 def write_json(path: Path, obj) -> None:
@@ -159,7 +167,7 @@ def in_hours(hours: str, now: time.struct_time | None = None) -> bool:
     return a <= h < b if a < b else (h >= a or h < b) if a != b else True
 
 
-VERSION = "0.10.0"
+VERSION = "0.10.1"
 
 
 class Service:
@@ -184,6 +192,9 @@ class Service:
         self.sections = [s.strip() for s in setting("SECTIONS", "auto").split(",") if s.strip()]
         self.maps = [m.strip() for m in setting("MAP").split(";") if "=" in m]
         self.require_gpu = setting("REQUIRE_GPU", "0").lower() in ("1", "true", "yes")
+        # RIPTIDE_REDO=weak (or old): also rescan, a batch at a time, films scanned before scanner
+        # rev 2 that came out thin (or all of them). Resumable: each one done is stamped rev 2.
+        self.redo = setting("REDO", "").lower() if setting("REDO", "").lower() in ("weak", "old") else ""
         self.status = {"state": "starting", "version": VERSION}
         self.state = self._load_state()
         self.server_id = ""
@@ -287,7 +298,7 @@ class Service:
         sys.exit(0)
 
     def setup(self) -> None:
-        for d in (TIMELINES, CACHE / "people", IMPORT / "done", IMPORT / "failed", IMPORT / "work", STATUS.parent, OVERRIDES.parent):
+        for d in (TIMELINES, CACHE / "people", FACES, IMPORT / "done", IMPORT / "failed", IMPORT / "work", STATUS.parent, OVERRIDES.parent):
             d.mkdir(parents=True, exist_ok=True)
         try:
             os.chmod(OVERRIDES.parent, 0o700)  # config/ may hold the linked token
@@ -415,13 +426,28 @@ class Service:
             if not (TIMELINES / f"{k}.json").exists():
                 if now - (m.get("addedAt") or 0) >= self.settle:
                     todo.append(k)
-        # Once a day, titles skipped as "nomatch"/"nophotos" get looked at again (the scanner
-        # rescans one only if Plex's cast for it changed, e.g. after fixing its match).
+        # RIPTIDE_REDO: older scans to do again, after the new films.
+        if self.redo and len(todo) < self.settings["batch"]:
+            from riptide_scan import needs_redo  # only here: it loads the video and ONNX libraries
+
+            for k in lib:
+                f = fails.get(k)
+                if f and now < f.get("next", 0):
+                    continue
+                try:
+                    if needs_redo(json.loads((TIMELINES / f"{k}.json").read_text(encoding="utf-8")), self.redo):
+                        todo.append(k)
+                except (OSError, ValueError):
+                    pass
+                if len(todo) >= self.settings["batch"]:
+                    break
+        # Once a day, titles skipped as "nomatch"/"nophotos"/"nocast" get looked at again (the
+        # scanner rescans one only if Plex's cast for it changed, e.g. after fixing its match).
         if now - self.state.get("lastRetry", 0) > 86400:
             self.state["lastRetry"] = now
             for f in TIMELINES.glob("*.json"):
                 try:
-                    if json.loads(f.read_text(encoding="utf-8")).get("skipped") in ("nomatch", "nophotos"):
+                    if json.loads(f.read_text(encoding="utf-8")).get("skipped") in ("nomatch", "nophotos", "nocast"):
                         retry.append(f.stem)
                 except (OSError, ValueError):
                     pass
@@ -449,7 +475,9 @@ class Service:
     def _scan(self, keys: list[str], queue: int) -> None:
         if not keys:
             return
-        cmd = [sys.executable, "-I", str(APP / "riptide_scan.py"), "--plex", self.plex_url, "--out", str(TIMELINES), "--cache", str(CACHE), "--models", str(MODELS), "--overrides", str(OVERRIDES), "--workers", str(self.settings["workers"]), "--readers", str(self.settings["readers"])]
+        cmd = [sys.executable, "-I", str(APP / "riptide_scan.py"), "--plex", self.plex_url, "--out", str(TIMELINES), "--cache", str(CACHE), "--models", str(MODELS), "--overrides", str(OVERRIDES), "--faces", str(FACES), "--workers", str(self.settings["workers"]), "--readers", str(self.settings["readers"])]
+        if self.redo:
+            cmd += ["--redo", self.redo]
         for m in self.maps:
             cmd += ["--map", m]
         for k in keys:
@@ -464,6 +492,7 @@ class Service:
         self.save()
         log(f"scanning {len(keys)} title(s), {queue} left in this round")
         before = {k: (TIMELINES / f"{k}.json").exists() for k in keys}
+        stamp = {k: _mtime(TIMELINES / f"{k}.json") for k in keys}
         p = subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, preexec_fn=lambda: os.nice(10))
         assert p.stdout
         for line in p.stdout:
@@ -474,7 +503,8 @@ class Service:
         now = time.time()
         fails = self.state.setdefault("fails", {})
         for k in keys:
-            if (TIMELINES / f"{k}.json").exists():
+            # A rescan (RIPTIDE_REDO) only counts as done once it wrote the file anew.
+            if (TIMELINES / f"{k}.json").exists() and (not before[k] or not self.redo or _mtime(TIMELINES / f"{k}.json") != stamp[k]):
                 fails.pop(k, None)
                 if not before[k]:
                     self.status["lastScanned"] = time.strftime("%Y-%m-%d %H:%M", time.localtime())

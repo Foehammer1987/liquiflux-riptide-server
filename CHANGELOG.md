@@ -19,11 +19,18 @@ Liquiflux (including Samsung 1.0.16 and Roku) reads them as before.
 - **Face sidecars.** Every face a scan sees (time, actor, similarity, next-best, size, detector
   score, signature) is kept in `cache/faces/<ratingKey>.npz`, so `riptide_scan.py --rebuild`
   can redo the spans and matching later without the video.
+- **More looks in fast-cut films.** Every shot of 1-4 s gets at least 2 looks and longer
+  shots 3 (`RIPTIDE_SHOT_LOOKS`, default 2; 0 = the 2.5 s grid only), picked from frames the
+  scanner decodes anyway. On two fast-cut 4K action films the leads were named 10-15% longer
+  for about 1% more scan time; slow-cut films barely change.
+- **Span rules tuned on six test films:** spans are written from 0.45 (the level Liquiflux
+  names from; was 0.55), hits up to 10 s apart join (was 2.5 samples), and side-on faces no
+  longer count for less (the pose estimate read faces in helmets as side-on). Someone is named
+  10-17 points more of the runtime; in 48 hand-checked frames of The Martian, one more frame
+  was wrongly tagged. Names linger a little over cutaways and reverse shots in dialogue.
 - **Shot cuts** are found while the first pass decodes (from each decoded picture's luma, at
   almost no cost) and kept in the face sidecar. `--rebuild` can try other span rules without
-  the video: `--span-join SECONDS`, `--span-keep CONF`, `--no-pose` (no head-angle penalty,
-  which reads faces in helmets as side-on) and `--cut-stop` (spans never bridge a cut). Scans
-  still write spans with the old rules until new ones are chosen.
+  the video: `--span-join SECONDS`, `--span-keep CONF`, `--pose-penalty` (rev 1's head-angle penalty) and `--cut-stop` (spans never bridge a cut). 
 - **Rescanning older scans:** `RIPTIDE_REDO=weak` rescans, a batch at a time after new films,
   films scanned before rev 2 that read under 70% of their frames; `RIPTIDE_REDO=old` all of
   them. Resumable: each film done is stamped `"rev": 2`.

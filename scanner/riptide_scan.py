@@ -61,8 +61,18 @@ WEAK_AT = 0.7
 # Photos kept per actor (TMDB's, plus Plex's own).
 MAX_PHOTOS = 8
 
-# The weakest span written. Liquiflux itself names people from 0.45.
-NAME_AT = 0.55
+# The weakest span written: the level Liquiflux names people from. (Rev 1 wrote spans from 0.55;
+# with denser sampling, tests on six films named people 10-17 points more of the runtime at 0.45
+# with about one more wrong tag in 48 hand-checked frames.)
+NAME_AT = 0.45
+
+# The longest gap between two hits of the same actor that a span bridges, in seconds. Names linger
+# a little over glances away, cutaways and shots where the face can't be read. (Rev 1: 2.5 samples.)
+SPAN_JOIN = 10.0
+
+# Whether a side-on face counts for less. Off: the pose estimate reads faces in helmets and visors
+# as side-on, which dropped most of them; the match and margin already weigh how sure a face is.
+POSE_PENALTY = False
 
 # ArcFace's five landmark spots (eyes, nose, mouth corners) in its 112x112 input.
 ARCFACE_DST = np.array([[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]], dtype=np.float32)
@@ -553,6 +563,7 @@ class Scan:
     faces: dict[float, list[Face]] = field(default_factory=dict)  # by sample time
     planned: int = 0  # sample times the first pass meant to read (intro and credits left out)
     cuts: list[float] = field(default_factory=list)  # shot cuts seen in the first pass (seconds)
+    extra_looks: int = 0  # looks added in fast-cut shots (RIPTIDE_SHOT_LOOKS), beyond the grid
     model_seconds: float = 0.0  # of the first pass, time in the face models (the rest: reading and decoding)
 
 
@@ -595,12 +606,13 @@ def face_confidence(f: Face, second: float) -> float:
     size   - faces seen small are less reliable (20 px tall counts little, 80 px fully);
              a rescan at double the resolution sees them twice as big
     det    - the detector's own score
-    pose   - side-on faces match worse."""
+    pose   - side-on faces match worse (only with POSE_PENALTY)."""
     match = _clamp((f.sim - 0.28) / (0.55 - 0.28)) ** 0.5
     margin = _clamp((f.sim - second) / 0.12)
     size = _clamp((f.h_px - 20) / (80 - 20))
     det = _clamp((f.det - 0.5) / 0.4)
-    return float(match * (0.35 + 0.65 * margin) * (0.5 + 0.5 * size) * (0.6 + 0.4 * det) * (0.6 + 0.4 * f.frontal))
+    pose = (0.6 + 0.4 * f.frontal) if POSE_PENALTY else 1.0
+    return float(match * (0.35 + 0.65 * margin) * (0.5 + 0.5 * size) * (0.6 + 0.4 * det) * pose)
 
 
 class CutFinder:
@@ -656,12 +668,12 @@ def build_spans(faces: dict[float, list[Face]], people: int, step: float, join: 
     the mean of its three best faces, scaled by how many frames agreed (one frame alone
     counts for about 75%, three for about 90%).
 
-    [join]: the longest gap (seconds) a run bridges (default 2.5 samples). [keep]: the weakest
+    [join]: the longest gap (seconds) a run bridges (default SPAN_JOIN). [keep]: the weakest
     span written. [cuts]: when given, a run never bridges a shot cut, and a span's ends stop at
     the cuts around it (the half-step either side doesn't spill into the next shot)."""
     out = []
     times = sorted(faces)
-    gap = step * 2.5 if join is None else join
+    gap = SPAN_JOIN if join is None else join
     cuts = sorted(cuts) if cuts else []
 
     def shot(t: float) -> int:
@@ -675,9 +687,8 @@ def build_spans(faces: dict[float, list[Face]], people: int, step: float, join: 
                 best = sorted((c for _, c in run), reverse=True)[:3]
                 agree = 1 - math.exp(-len(run) / 2)
                 conf = sum(best) / len(best) * (0.55 + 0.45 * agree)
-                # Liquiflux names people from 0.45, but on the test films wrong and
-                # doubtful matches scored 0.45-0.56 and all at 0.6 and up were right, so
-                # spans under 0.55 aren't written at all.
+                # Spans under [keep] (NAME_AT, the level Liquiflux names people from) aren't
+                # written. Rev 1 kept 0.55 and up; see NAME_AT.
                 if conf >= keep:
                     a, b = max(0.0, run[0][0] - step / 2), run[-1][0] + step / 2
                     if cuts:
@@ -818,15 +829,16 @@ def load_faces(path: Path) -> tuple[dict, dict[float, list[Face]], list[np.ndarr
     return meta, faces, refs, people, chapters
 
 
-def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: float | None = None, keep: float = NAME_AT, no_pose: bool = False, cut_stop: bool = False) -> int:
+def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: float | None = None, keep: float = NAME_AT, pose_penalty: bool = False, cut_stop: bool = False) -> int:
     """Rewrites the timelines in [out] from their sidecars in [faces_dir] with the scanner's
     current matching and span rules; no Plex, models or video needed. A timeline without a
     sidecar (made before rev 2) is left alone.
 
     Rules to try (defaults: as a scan writes them): [join] seconds bridged between hits,
-    [keep] the weakest span written, [no_pose] drops the head-angle penalty (it misreads faces in
-    helmets as side-on), [cut_stop] keeps runs and span ends inside their shot (sidecars with
-    cuts only)."""
+    [keep] the weakest span written, [pose_penalty] brings back rev 1's head-angle penalty,
+    [cut_stop] keeps runs and span ends inside their shot (sidecars with cuts only)."""
+    global POSE_PENALTY
+    POSE_PENALTY = pose_penalty
     done = 0
     for path in sorted(faces_dir.glob("*.npz")):
         key = path.stem
@@ -839,10 +851,6 @@ def rebuild(out: Path, faces_dir: Path, keys: list[str] | None = None, join: flo
         except (OSError, ValueError, KeyError) as e:
             print(f"{key}: can't rebuild ({e})")
             continue
-        if no_pose:
-            for fs in faces.values():
-                for f in fs:
-                    f.frontal = 1.0
         Scanner.match(faces, refs, people)
         spans, quality = settle(faces, refs, people, chapters, meta["step"], join=join, keep=keep, cuts=meta["cuts"] if cut_stop else None)
         result = {
@@ -880,6 +888,13 @@ class Scanner:
         self._photo_lock = threading.Lock()
         self.read_errors: list[float] = []  # where reading the current film broke off
         self.cuts: list[float] | None = None  # shot cuts, collected during a first pass only
+        # Fewest looks a shot of 1-4 s gets (one more from 4 s): RIPTIDE_SHOT_LOOKS, 0 = the grid
+        # only. Fast-cut films get looked at more often where they need it, slow ones barely
+        # change: on two fast-cut 4K action films the lead was named 10-15% longer for about 1%
+        # more scan time.
+        self.shot_looks = max(0, int(_setting("SHOT_LOOKS", "2") or 0))
+        self.extra_looks = 0
+        self._width = width
 
     # ---- reference photos
 
@@ -1018,6 +1033,7 @@ class Scanner:
         samples in a big 4K remux."""
         if not times:
             return
+        self._width = width
         with self._open(src) as c:
             v = c.streams.video[0]
             key = self.decode == "key"
@@ -1036,6 +1052,9 @@ class Scanner:
             else:
                 frames = self._through_dense(c, v, tb, times) if through else self._seeking_dense(c, v, tb, times)
             for at, frame in frames:
+                if isinstance(frame, np.ndarray):  # an extra look, already made small
+                    yield at, frame
+                    continue
                 h = round(frame.height * width / frame.width / 2) * 2
                 yield at, frame.reformat(width=width, height=h, format="bgr24").to_ndarray()
 
@@ -1150,21 +1169,66 @@ class Scanner:
                 pass
         i, n = 0, len(times)
         cut = CutFinder() if self.cuts is not None else None
+        # Looks per shot (RIPTIDE_SHOT_LOOKS, first pass only): a shot the grid gives fewer looks
+        # than it should (fast cutting) gets more, chosen from the pictures between samples.
+        # They're kept small while the shot lasts and used once its cut shows where it ends.
+        per_shot = self.shot_looks if cut is not None else 0
+        shot = {"start": None, "looks": [], "cands": []}
+
+        def small(f):
+            h = round(f.height * self._width / f.width / 2) * 2
+            return f.reformat(width=self._width, height=h, format="bgr24").to_ndarray()
+
+        def close_shot(end: float):
+            """Extra looks for the shot that just ended, as (time, picture)."""
+            out = []
+            start, looks, cands = shot["start"], shot["looks"], shot["cands"]
+            if per_shot and start is not None and end - start >= 1.0:
+                want = per_shot if end - start < 4.0 else per_shot + 1
+                taken = list(looks)
+                while len(taken) < want and cands:
+                    best = max(cands, key=lambda c: min((abs(c[0] - x) for x in taken), default=99.0))
+                    if min((abs(best[0] - x) for x in taken), default=99.0) < 0.4:
+                        break
+                    taken.append(best[0])
+                    out.append(best)
+                    cands.remove(best)
+            shot.update(start=end, looks=[], cands=[])
+            return out
 
         def pick(f):
-            """The sample time [f] stands for, or None."""
+            """(sample time [f] stands for or None, extra looks from a shot that just ended)."""
             nonlocal i
             if f.pts is None:
-                return None
+                return None, []
             at = float(f.pts * tb)
-            if cut is not None and times[0] - tol <= at <= times[-1] + tol and cut.feed(f, at):
-                self.cuts.append(at)
+            extra = []
+            if cut is not None and times[0] - tol <= at <= times[-1] + tol:
+                if shot["start"] is None:
+                    shot["start"] = at
+                if cut.feed(f, at):
+                    self.cuts.append(at)
+                    extra = close_shot(at)
+                elif per_shot and len(shot["looks"]) <= per_shot and (not shot["cands"] or at - shot["cands"][-1][0] >= 0.5):
+                    shot["cands"].append((at, small(f)))
+                    if len(shot["cands"]) > 16:
+                        del shot["cands"][1::2]  # a long shot: keep every other one
             hit = None
             while i < n and at >= times[i] - 0.02:
                 if hit is None and at <= times[i] + tol:
                     hit = times[i]
                 i += 1
-            return hit
+            if hit is not None and per_shot:
+                shot["looks"].append(at)
+            return hit, extra
+
+        def emit(f):
+            t, extra = pick(f)
+            for at, img in extra:
+                self.extra_looks += 1
+                yield round(at, 2), img
+            if t is not None:
+                yield t, f
 
         try:
             for pkt in c.demux(v):
@@ -1175,19 +1239,19 @@ class Scanner:
                 except av.error.FFmpegError:
                     continue  # one broken packet: the next keyframe recovers
                 for f in decoded:
-                    t = pick(f)
-                    if t is not None:
-                        yield t, f
+                    yield from emit(f)
         except av.error.FFmpegError as e:
             print(f"  read stopped at {times[min(i, n - 1)]:.0f}s: {redact(e)}")
             self.read_errors.append(times[min(i, n - 1)])
         try:
             for f in v.codec_context.decode(None):
-                t = pick(f)
-                if t is not None:
-                    yield t, f
+                yield from emit(f)
         except av.error.FFmpegError:
             pass
+        if per_shot and shot["start"] is not None:
+            for at, img in close_shot(times[-1] + tol):
+                self.extra_looks += 1
+                yield round(at, 2), img
 
     def _seeking_dense(self, c, v, tb: float, times: list[float]):
         """For each time: seek to the keyframe before it and decode up to it."""
@@ -1412,6 +1476,7 @@ class Scanner:
         t0 = time.time()
         self.read_errors.clear()
         self.cuts = []
+        self.extra_looks = 0
         models = 0.0
         try:
             for n, (t, img) in enumerate(self.frames(src, times, self.width)):
@@ -1426,6 +1491,7 @@ class Scanner:
             self.cuts = None
         first = time.time() - t0
         scan.model_seconds = models
+        scan.extra_looks = self.extra_looks
         # Reading broke off (Plex restarted mid-film, say) and much of the film is missing:
         # write nothing, so a later run scans it again.
         if self.read_errors and len(scan.faces) < 0.8 * len(times):
@@ -1499,6 +1565,8 @@ class Scanner:
                 "totalSeconds": round(time.time() - clock),
                 "planned": scan.planned,
                 "firstPassModelSeconds": round(scan.model_seconds),
+                "extraLooks": scan.extra_looks,
+                "shotLooks": self.shot_looks,
                 "cuts": len(scan.cuts),
                 "decode": self.decode,
             },
@@ -1583,9 +1651,9 @@ def main(argv=None):
     ap.add_argument("--redo", choices=("weak", "old"), help="also scan again films scanned before this scanner's rev: weak = only those whose first pass read under 70%% of its frames (keyframes far apart), old = all of them. Resumable: a film done is stamped with the new rev and skipped next time")
     ap.add_argument("--faces", help="folder for the face sidecars (<ratingKey>.npz) that --rebuild works from (default: 'faces' beside --out; 'none' to keep none)")
     ap.add_argument("--rebuild", action="store_true", help="rewrite the timelines in --out from their face sidecars with the current rules (no Plex, models or video), then stop; --item limits it")
-    ap.add_argument("--span-join", type=float, help="--rebuild: longest gap in seconds a span bridges (default 2.5 samples)")
+    ap.add_argument("--span-join", type=float, help=f"--rebuild: longest gap in seconds a span bridges (default {SPAN_JOIN:g})")
     ap.add_argument("--span-keep", type=float, default=NAME_AT, help=f"--rebuild: weakest span written (default {NAME_AT}; Liquiflux names from 0.45)")
-    ap.add_argument("--no-pose", action="store_true", help="--rebuild: no head-angle penalty (it reads faces in helmets as side-on)")
+    ap.add_argument("--pose-penalty", action="store_true", help="--rebuild: count side-on faces for less, as rev 1 did")
     ap.add_argument("--cut-stop", action="store_true", help="--rebuild: spans never bridge a shot cut and end at it")
     ap.add_argument("--proof", type=Path, help="write per-actor contact sheets of matched faces here")
     ap.add_argument("--overrides", type=Path, default=Path(__file__).with_name("overrides.txt"), help="lines of '<ratingKey> animated' or '<ratingKey> live' for titles the animation check gets wrong")
@@ -1600,7 +1668,7 @@ def main(argv=None):
     if a.rebuild:
         if not a.faces:
             ap.error("--rebuild needs the face sidecars (--faces)")
-        return rebuild(a.out, a.faces, a.item or None, join=a.span_join, keep=a.span_keep, no_pose=a.no_pose, cut_stop=a.cut_stop)
+        return rebuild(a.out, a.faces, a.item or None, join=a.span_join, keep=a.span_keep, pose_penalty=a.pose_penalty, cut_stop=a.cut_stop)
     tmdb_file = Path(__file__).with_name("tmdb-key.txt")
     if not a.tmdb and tmdb_file.exists():
         a.tmdb = tmdb_file.read_text(encoding="utf-8-sig").strip() or None

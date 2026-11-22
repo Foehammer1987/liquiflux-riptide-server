@@ -1931,7 +1931,12 @@ def main(argv=None):
         for src, dst in rules:
             src = src.rstrip("/\\")
             if src and path.startswith(src) and (len(path) == len(src) or path[len(src)] in "/\\"):
-                return dst.rstrip("/\\") + path[len(src) :].replace("/", "\\" if "\\" in dst else "/")
+                mapped = dst.rstrip("/\\") + path[len(src) :].replace("/", "\\" if "\\" in dst else "/")
+                if os.path.exists(mapped):
+                    return mapped
+                # Not readable from here (share not signed in, moved file): stream it from Plex.
+                print(f"{key}: the mapped file isn't readable here; reading it through Plex")
+                return None
         return None
 
     overrides: dict[str, str] = {}

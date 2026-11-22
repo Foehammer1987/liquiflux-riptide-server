@@ -753,11 +753,15 @@ def claim(out: Path, key: str) -> bool:
     for _ in range(2):
         try:
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except PermissionError:
+            return False  # on an SMB share: another scanner is creating or deleting it right now
         except FileExistsError:
             try:
                 age = (time.time() - path.stat().st_mtime) / 3600
             except FileNotFoundError:
                 continue  # released just now: try again
+            except OSError:
+                return False  # SMB "delete pending" and the like: someone else's, leave it
             if age < CLAIM_STALE or (out / f"{key}.json").exists():
                 return False
             try:  # stale: move it aside (only one scanner wins that), then claim afresh

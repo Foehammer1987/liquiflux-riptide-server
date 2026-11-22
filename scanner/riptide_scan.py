@@ -730,6 +730,57 @@ def sampled_share(d: dict) -> float | None:
     return frames / planned if planned else None
 
 
+# --claim: several scanners (cards, PCs) share one output folder and take films one at a time.
+# A scanner about to start a film creates <out>/.claims/<ratingKey>.claim (an exclusive create,
+# atomic on local disks and SMB shares alike); a film someone else has claimed is skipped, and the
+# claim goes when the film's timeline is written or the scan of it fails. A claim older than
+# CLAIM_STALE hours with no timeline (a machine that died mid-film) is taken over.
+CLAIM_STALE = 3.0
+
+
+def _claim_dir(out: Path) -> Path:
+    return out / ".claims"
+
+
+def claim(out: Path, key: str) -> bool:
+    """Whether this scanner may scan [key] now (it then holds the claim until release_claim)."""
+    import socket
+
+    d = _claim_dir(out)
+    d.mkdir(parents=True, exist_ok=True)
+    path = d / f"{key}.claim"
+    me = f"{socket.gethostname()}.{os.getpid()}"
+    for _ in range(2):
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = (time.time() - path.stat().st_mtime) / 3600
+            except FileNotFoundError:
+                continue  # released just now: try again
+            if age < CLAIM_STALE or (out / f"{key}.json").exists():
+                return False
+            try:  # stale: move it aside (only one scanner wins that), then claim afresh
+                os.replace(path, d / f"{key}.stale-{me}")
+            except OSError:
+                return False
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(json.dumps({"by": me, "at": time.strftime("%Y-%m-%dT%H:%M:%S")}))
+        if (out / f"{key}.json").exists():  # finished elsewhere between our check and the claim
+            release_claim(out, key)
+            return False
+        return True
+    return False
+
+
+def release_claim(out: Path, key: str) -> None:
+    try:
+        (_claim_dir(out) / f"{key}.claim").unlink()
+    except OSError:
+        pass
+
+
 def in_share(key: str, share: str) -> bool:
     """Whether title [key] belongs to share "I/N" (1-based): by its ratingKey, so it's stable
     across runs and machines, whatever order Plex lists titles in."""
@@ -1025,6 +1076,8 @@ class Scanner:
         self._photo_lock = threading.Lock()
         self.read_errors: list[float] = []  # where reading the current film broke off
         self.cuts: list[float] | None = None  # shot cuts, collected during a first pass only
+        self.claiming = _setting("CLAIM") == "1"  # --claim: share the output folder with other scanners
+        self.held: set[str] = set()  # films this process has claimed
         # Fewest looks a shot of 1-4 s gets (one more from 4 s): RIPTIDE_SHOT_LOOKS, 0 = the grid
         # only. Fast-cut films get looked at more often where they need it, slow ones barely
         # change: on two fast-cut 4K action films the lead was named 10-15% longer for about 1%
@@ -1522,6 +1575,22 @@ class Scanner:
         return self.finish(p)
 
     def first_pass(self, key: str, src: str | None, out: Path, force: bool = False, treat: str | None = None, probe_only: bool = False) -> dict | Pending | None:
+        try:
+            p = self._first_pass(key, src, out, force, treat, probe_only)
+        except BaseException:
+            self.drop_claim(out, key)
+            raise
+        if not isinstance(p, Pending):
+            self.drop_claim(out, key)  # done without a scan (skipped, animated, no cast)
+        return p
+
+    def drop_claim(self, out: Path, key: str) -> None:
+        """Lets go of [key]'s claim if this scanner holds it (never another scanner's)."""
+        if key in self.held:
+            self.held.discard(key)
+            release_claim(out, key)
+
+    def _first_pass(self, key: str, src: str | None, out: Path, force: bool = False, treat: str | None = None, probe_only: bool = False) -> dict | Pending | None:
         """Everything up to the rescans: cast photos, the animation check, the first pass,
         matching, and which chapters came out unsure. A dict or None when there's nothing
         more to do (probe only, animated, already scanned, no cast)."""
@@ -1552,6 +1621,11 @@ class Scanner:
             if not older and not recast and not needs_redo(had, self.redo):
                 print(f"{title}: already scanned")
                 return None
+        if self.claiming and not probe_only:
+            if not claim(out, key):
+                print(f"{title}: being scanned by another scanner")
+                return None
+            self.held.add(key)
         if not people:
             # Written, so a library run (and the Unraid scanner's retry list) doesn't try it
             # again and again: home videos and game clips have no cast. Tried again if Plex
@@ -1721,6 +1795,9 @@ class Scanner:
         tmp = dest.with_suffix(".tmp")
         tmp.write_text(json.dumps(result, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
         os.replace(tmp, dest)
+        if self.claiming:  # a Pending is only made for a film this scanner claimed
+            self.held.discard(key)
+            release_claim(dest.parent, key)
         self._summary(result, people)
         if self.proof:
             self._proof(src, scan, people, self.proof / key)
@@ -1793,6 +1870,7 @@ def main(argv=None):
     ap.add_argument("--width", type=int, default=960, help="first-pass frame width; rescans use double (default 960)")
     ap.add_argument("--force", action="store_true", help="scan again even if a timeline exists")
     ap.add_argument("--redo", choices=("weak", "old"), help="also scan again films scanned before this scanner's rev: weak = only those whose first pass read under 70%% of its frames (keyframes far apart), old = all of them. Resumable: a film done is stamped with the new rev and skipped next time")
+    ap.add_argument("--claim", action="store_true", help="share --out with other scanners (cards, PCs): each takes films one at a time, none is scanned twice (claim files in <out>/.claims)")
     ap.add_argument("--share", help="I/N: scan only share I of N (1-based), so N scanners (other cards or PCs) can split one library into one output folder without doubling up; each film always lands in the same share")
     ap.add_argument("--faces", help="folder for the face sidecars (<ratingKey>.npz) that --rebuild works from (default: 'faces' beside --out; 'none' to keep none)")
     ap.add_argument("--rebuild", action="store_true", help="rewrite the timelines in --out from their face sidecars with the current rules (no Plex, models or video), then stop; --item limits it")
@@ -1810,6 +1888,8 @@ def main(argv=None):
     ap.add_argument("--readers", type=int, default=3, help="threads reading and decoding each film ahead of the GPU (default 3)")
     ap.add_argument("--workers", type=int, default=1, help="first-pass worker processes; above 1, one more process works the rescan queue, and the first-pass workers join it when they run out (default 1: one film at a time)")
     a = ap.parse_args(argv)
+    if a.claim:
+        os.environ["RIPTIDE_CLAIM"] = "1"  # worker processes inherit it
     a.faces = None if (a.faces or "").lower() == "none" else Path(a.faces) if a.faces else a.out.parent / "faces"
     if a.retrim:
         return _retrim(a.out)
@@ -2028,6 +2108,7 @@ def _worker(tag, role, setup, out, force, probe_only, firsts, rescans, results, 
                 else:
                     finished(key, _SC.finish(p) if isinstance(p, Pending) else p)
             except Exception as e:  # noqa: BLE001 - one bad file shouldn't stop the run
+                _SC.drop_claim(out, key)
                 finished(key, {"error": redact(e)})
             continue
         try:
@@ -2038,6 +2119,8 @@ def _worker(tag, role, setup, out, force, probe_only, firsts, rescans, results, 
             _SC.rescan(p)
             finished(p.key, _SC.finish(p))
         except Exception as e:  # noqa: BLE001
+            if _SC.claiming:  # the film's Pending came from a first pass that claimed it
+                release_claim(out, p.key)
             finished(p.key, {"error": redact(e)})
 
 
@@ -2069,8 +2152,10 @@ def _scan(key, src, out, force, treat, probe_only):
     try:
         return _SC.scan(key, src, out, force, treat, probe_only)
     except KeyboardInterrupt:
+        _SC.drop_claim(out, key)
         raise
     except Exception as e:  # noqa: BLE001
+        _SC.drop_claim(out, key)
         return {"error": redact(e)}
 
 

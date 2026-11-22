@@ -39,6 +39,9 @@ Liquiflux (including Samsung 1.0.16 and Roku) reads them as before.
   their closest sure faces in the film, one face per actor per frame; `--boot-n` sets how many of
   the film's own surest faces join each actor's references. On the test films these add 0.1-2
   points; they're there to tune from the sidecars, not on by default.
+- **`--claim`**: several scanners (other cards, other PCs) share one output folder and take
+  films one at a time (claim files in `<out>/.claims`, created exclusively, so none is scanned
+  twice; a claim older than 3 hours with no timeline, from a machine that died, is taken over).
 - **`--share I/N`** splits one library between N scanners (another graphics card, another PC)
   writing to one output folder: each title always lands in the same share, so none is done twice.
 - **Shot cuts** are found while the first pass decodes (from each decoded picture's luma, at

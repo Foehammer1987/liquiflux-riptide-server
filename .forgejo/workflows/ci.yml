@@ -38,7 +38,7 @@ jobs:
         run: go vet ./... && go test -count=1 ./...
       - name: Scanner tests
         working-directory: scanner
-        run: python3 -m unittest -v test_importer test_riptide_env
+        run: python3 -m unittest -v test_importer test_riptide_env test_probe
 
   images:
     needs: tests

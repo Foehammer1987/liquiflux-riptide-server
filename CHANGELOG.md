@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.10.2
+
+One film can no longer hold the scanner for an hour.
+
+- **Films that can't seek.** Some files have no keyframe index (seen on a 720p WebDL .mp4):
+  every seek lands on the first frame, so the animation check, which looks at 40 frames spread
+  over the film, decoded from the start for each one. On Comedy Central Roast of Charlie Sheen
+  it took 77 minutes before an 8-minute scan. When a seek lands more than a minute before its
+  time, the scanner now reads straight on from there instead: 3 minutes for that film, with the
+  same result. Films that seek normally are unchanged.
+- **A time limit on the animation check:** 4 minutes (`RIPTIDE_PROBE_SECONDS`; it normally
+  takes 10-30 s). Past it, the check judges from the frames it has, and with fewer than 10 the
+  film is scanned as live action, the usual case. The log says when it stopped early.
+- Version 0.10.2 (API and scanner).
+
 ## 0.10.1
 
 Scanner rev 2: denser, cleaner timelines. Served timelines keep the same format, so every

@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import bisect
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -53,6 +54,12 @@ ANIMATED = {"animation", "anime"}
 #   2: the frame at each sample time; several cleaned-up photos per actor with a TMDB key; every
 #      face kept in a sidecar file so timelines can be rebuilt without the video.
 SCAN_REV = 2
+
+# The animation probe's time limit in seconds (RIPTIDE_PROBE_SECONDS); it normally takes 10-30.
+PROBE_SECONDS = 240
+# A seek that lands further than this before its time means the file can't seek (see
+# _seeking_dense); keyframes are normally a few seconds apart.
+SEEK_MISS = 60.0
 
 # Films whose first pass read under this share of the frames it meant to are "weak": --redo weak
 # rescans them (and every film without a timeline).
@@ -444,6 +451,23 @@ class Probe:
     animated: bool
     reason: str
     kind: str = "live"  # "live", "animated", or "nomatch" (faces, but not the cast's)
+
+
+def _onward(frames, tb: float, times: list[float], tol: float):
+    """From decoded [frames] in order: for each time, the first picture at or after it, if one
+    comes within [tol] (else that time is skipped)."""
+    i = 0
+    for f in frames:
+        if f.pts is None:
+            continue
+        at = float(f.pts * tb)
+        while i < len(times) and times[i] + tol < at:
+            i += 1
+        if i >= len(times):
+            return
+        if at >= times[i] - 0.02:
+            yield times[i], f
+            i += 1
 
 
 def judge(frames: int, face_frames: float, match_frames: float, flat: float, colours: float) -> tuple[str, str]:
@@ -1449,15 +1473,25 @@ class Scanner:
                 yield round(at, 2), img
 
     def _seeking_dense(self, c, v, tb: float, times: list[float]):
-        """For each time: seek to the keyframe before it and decode up to it."""
+        """For each time: seek to the keyframe before it and decode up to it.
+
+        A file without a keyframe index (seen on a WebDL .mp4) can't seek: every seek lands
+        on its first frame, and decoding from there up to each time took 77 minutes for the
+        probe's 40 frames of a 77-minute film. When a seek lands more than SEEK_MISS before its
+        time, the rest is read straight on from there instead, one pass."""
         tol = self.step / 2
-        for t in times:
+        for i, t in enumerate(times):
             try:
                 c.seek(int(t / tb), stream=v, backward=True, any_frame=False)
-                for f in c.decode(v):
+                frames = c.decode(v)
+                for f in frames:
                     if f.pts is None:
                         continue
                     at = float(f.pts * tb)
+                    if t - at > SEEK_MISS:
+                        print(f"  seeking landed at {at:.0f}s for {t:.0f}s (no keyframe index?): reading straight on")
+                        yield from _onward(itertools.chain([f], frames), tb, times[i:], tol)
+                        return
                     if at >= t - 0.02:
                         if at <= t + tol:
                             yield t, f
@@ -1482,21 +1516,30 @@ class Scanner:
         faces: dict[float, list[Face]] = {}
         flats, colours = [], []
         self.read_errors.clear()
+        # One film must never hold the scanner for long: past the limit the probe judges from
+        # the frames it has (under 10: scanned as live action, the usual case).
+        limit = max(10.0, float(_setting("PROBE_SECONDS", str(PROBE_SECONDS)) or PROBE_SECONDS))
+        started, cut_short = time.monotonic(), False
         for t, img in self.frames(src, times, self.width):
             faces[t] = self.analyse(img, t)
             f, c = flatness(img)
             if not math.isnan(f):
                 flats.append(f)
                 colours.append(c)
+            if time.monotonic() - started > limit and len(faces) < n:
+                cut_short = True
+                break
         self.match(faces, refs, people)
         k = max(len(faces), 1)
         face_frames = sum(1 for fs in faces.values() if any(f.h_rel >= 0.06 and f.det >= DET_USE for f in fs)) / k
         match_frames = sum(1 for fs in faces.values() if any(f.conf >= 0.45 for f in fs)) / k
         flat = float(np.median(flats)) if flats else 0.0
         col = float(np.median(colours)) if colours else 999.0
-        if self.read_errors and len(faces) < n // 2:
+        if self.read_errors and len(faces) < n // 2 and not cut_short:
             raise RuntimeError(f"reading the film broke off ({len(faces)} of {n} probe frames); not written, the next run tries again")
         kind, reason = judge(len(faces), face_frames, match_frames, flat, col)
+        if cut_short:
+            reason += f" (probe stopped after {limit:.0f}s with {len(faces)} of {n} frames)"
         return Probe(len(faces), round(face_frames, 3), round(match_frames, 3), round(flat, 3), round(col, 1), kind == "animated", reason, kind)
 
     # ---- matching

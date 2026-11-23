@@ -167,7 +167,7 @@ def in_hours(hours: str, now: time.struct_time | None = None) -> bool:
     return a <= h < b if a < b else (h >= a or h < b) if a != b else True
 
 
-VERSION = "0.10.1"
+VERSION = "0.10.2"
 
 
 class Service:

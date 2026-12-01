@@ -43,8 +43,8 @@ Only `riptide-api` is reachable. `riptide-scanner` has no ports.
   router or Unraid firewall can do per-host rules, block the scanner container's other internet egress.
 
 **Supply chain**
-- Base images pinned by digest (`golang:1.27.3-trixie`, `distroless/static-debian13:nonroot`,
-  `python:3.13-slim-trixie`). Go 1.27.3 was the newest Go release on 2026-11-01.
+- Base images pinned by digest (`golang:1.27.4-trixie`, `distroless/static-debian13:nonroot`,
+  `python:3.13-slim-trixie`), last refreshed 2026-12-01 (Go 1.27.4).
 - Python packages: `scanner/requirements.lock`, every package (transitive ones included)
   pinned with sha256, installed with `--require-hashes --no-deps --only-binary=:all:`
   (no source builds, so no setup.py runs). PyPI listed no known vulnerabilities for any of

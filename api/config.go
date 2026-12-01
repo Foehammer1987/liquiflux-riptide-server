@@ -13,7 +13,7 @@ import (
 )
 
 // Version is the Riptide server's version.
-const Version = "0.10.2"
+const Version = "0.10.3"
 
 // Config comes only from the environment, so nothing secret is ever baked into the image.
 type Config struct {

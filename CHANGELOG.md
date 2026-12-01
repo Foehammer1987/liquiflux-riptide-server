@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.3
+
+Security update: no changes to how the API or the scanner behave.
+
+- **Go 1.27.4** for the API (was 1.27.3), which fixes CVE-2026-97054 (medium) in `net/http`'s
+  `MaxBytesReader`. It didn't look reachable from the API's routes, but the fix is cheap.
+- Fresh base images: `golang:1.27.4-trixie`, `distroless/static-debian13:nonroot` and
+  `python:3.13-slim-trixie` pinned to their 2026-12-01 digests (Debian security fixes).
+- Version 0.10.3 (API and scanner).
+
 ## 0.10.2
 
 One film can no longer hold the scanner for an hour.

@@ -22,7 +22,7 @@ jobs:
     container:
       # The same Go as api/Dockerfile. Debian trixie also has the Node.js the actions need and
       # Python 3.13 (the scanner image's Python).
-      image: golang:1.27.3-trixie
+      image: golang:1.27.4-trixie
     timeout-minutes: 30
     steps:
       - name: Node.js and Python for the actions and the scanner tests

@@ -1,7 +1,7 @@
 # Liquiflux Riptide scanner for Unraid (NVIDIA GPU through the NVIDIA container runtime).
 # Build from the repository root: docker build -f scanner/Dockerfile .
 # Base image pinned by digest; Python packages pinned by sha256 (requirements.lock).
-FROM python:3.13-slim-trixie@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c97cac915fd88ded1d86bb AS build
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7 AS build
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1 PIP_NO_CACHE_DIR=1 PYTHONDONTWRITEBYTECODE=1
 COPY scanner/requirements.lock /tmp/requirements.lock
 RUN python -m venv /opt/venv \
@@ -11,7 +11,7 @@ RUN python -m venv /opt/venv \
 COPY scanner/fetch_models.py /tmp/fetch_models.py
 RUN python -I /tmp/fetch_models.py /models  && chmod -R a+rX,go-w /opt/venv /models
 
-FROM python:3.13-slim-trixie@sha256:2d44738ebf4ce5f63b9d9ea871e9c7cfdc0426f7b0c97cac915fd88ded1d86bb
+FROM python:3.13-slim-trixie@sha256:168d3a5d10f2152f8e8d77b6843ac82c22a846cfefeef7afdf9aa630404e82a7
 # No pip, no compiler, no shell tools added. Runs as the user compose gives it (99:100 on Unraid).
 RUN pip uninstall -y pip setuptools wheel 2>/dev/null; rm -rf /root/.cache
 COPY --from=build /opt/venv /opt/venv

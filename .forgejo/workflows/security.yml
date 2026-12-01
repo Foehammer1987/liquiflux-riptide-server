@@ -1,0 +1,74 @@
+# Known-vulnerability checks (SECURITY.md section 5, automated): on every pull request, push to
+# main, Run workflow, and weekly, since new advisories appear without any commit. Self-hosted
+# runner (label `docker`); nothing here gets Docker or pushes anything.
+name: security
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 9 * * 1" # Mondays 09:17 UTC
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    runs-on: docker
+    container:
+      image: golang:1.27.4-trixie # the same Go as api/Dockerfile
+    timeout-minutes: 15
+    steps:
+      - name: Node.js for the actions
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends nodejs
+      - uses: actions/checkout@v4
+      - name: API code and Go standard library
+        working-directory: api
+        env:
+          GOTOOLCHAIN: local
+          CGO_ENABLED: "0"
+        # Fails only when a vulnerable function is reachable from the API's code.
+        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
+
+  pip-audit:
+    runs-on: docker
+    container:
+      image: python:3.13-trixie # the scanner image's Python, with Node.js available from apt
+    timeout-minutes: 15
+    steps:
+      - name: Node.js for the actions
+        run: apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends nodejs
+      - uses: actions/checkout@v4
+      - name: Scanner packages (requirements.lock)
+        run: |
+          python -m venv /tmp/audit
+          /tmp/audit/bin/pip install -q --disable-pip-version-check pip-audit==2.10.1
+          /tmp/audit/bin/pip-audit --disable-pip --require-hashes -r scanner/requirements.lock
+
+  trivy:
+    runs-on: docker
+    container:
+      # Pinned by digest (v0.76.2). With no Docker socket it pulls the images from their registries.
+      image: aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+    timeout-minutes: 30
+    steps:
+      - name: Node.js for the actions
+        run: apk add --no-cache nodejs git bash
+      - uses: actions/checkout@v4
+      - name: Base images the shipped images run on
+        run: |
+          # The last FROM of each Dockerfile is what ships (distroless for the API, Python slim for
+          # the scanner). Go and Python packages are covered by govulncheck and pip-audit above.
+          # Fixable HIGH and CRITICAL are listed; only a fixable CRITICAL fails, since Debian's
+          # HIGH fixes reach the base images days later and would keep this red for no action.
+          status=0
+          for img in $(awk '/^FROM/{f=$2} END{print f}' api/Dockerfile) $(awk '/^FROM/{f=$2} END{print f}' scanner/Dockerfile); do
+            echo "::group::$img"
+            trivy image -q --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed "$img"
+            trivy image -q --scanners vuln --severity CRITICAL --ignore-unfixed --exit-code 1 --format table "$img" >/dev/null || { echo "::error::fixable CRITICAL in $img: refresh its digest"; status=1; }
+            echo "::endgroup::"
+          done
+          exit $status

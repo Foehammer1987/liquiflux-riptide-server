@@ -186,6 +186,9 @@ Python: change versions in `scanner/requirements.lock` (sha256s from each packag
 
 ## 5. Checks you can run on Unraid
 
+On Forgejo, `.forgejo/workflows/security.yml` runs the govulncheck, pip-audit and Trivy (base
+images) checks below on every pull request and push to `main`, and weekly.
+
 ```bash
 cd /path/to/liquiflux-riptide-server   # this repository
 IP=127.0.0.1   # or the Unraid IP from another machine

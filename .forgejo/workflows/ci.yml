@@ -36,13 +36,6 @@ jobs:
           GOTOOLCHAIN: local
           CGO_ENABLED: "0"
         run: go vet ./... && go test -count=1 ./...
-      - name: API known vulnerabilities (govulncheck)
-        working-directory: api
-        env:
-          GOTOOLCHAIN: local
-          CGO_ENABLED: "0"
-        # Fails only when a vulnerable function is reachable from the API's code.
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...
       - name: Scanner tests
         working-directory: scanner
         run: python3 -m unittest -v test_importer test_riptide_env test_probe

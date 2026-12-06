@@ -37,6 +37,7 @@ type Plex struct {
 	pms      *http.Client
 	serverID atomic.Value // string
 	bypass   atomic.Bool  // Plex lets this container in without a token: the PMS check is off
+	idOK     atomic.Bool  // PLEX_URL has said it is ServerID (guards a mistyped PLEX_URL, not a spoofer)
 	probeMu  sync.Mutex   // one bypass probe at a time
 	calls    *Bucket      // all calls out to Plex, so nobody can use us to hammer plex.tv
 
@@ -103,14 +104,11 @@ func (p *Plex) Start(ctx context.Context) error {
 		if p.ServerID() == "" {
 			return fmt.Errorf("couldn't get the Plex server's id from PLEX_URL: %w", err)
 		}
+		p.idOK.Store(true)
 		// Whoever answered at PLEX_URL just now decides which server's owner counts as the owner.
 		slog.Warn("PLEX_SERVER_ID is not set, so this server id was taken from whatever answered at PLEX_URL; set PLEX_SERVER_ID to it to pin it (shared users' server tokens stay off until then, unless RIPTIDE_PMS_FALLBACK=1)", "PLEX_SERVER_ID", p.ServerID(), "serverTokens", p.cfg.PMSFallback)
 	} else if p.cfg.PMSFallback && p.cfg.PlexURL != "" {
-		// Pinned: only believe PLEX_URL about tokens when it says it is that server.
-		if id, err := p.identity(ctx); err == nil && id != p.ServerID() {
-			p.cfg.PMSFallback = false
-			slog.Error("PLEX_URL answers as a different Plex server than PLEX_SERVER_ID; shared users' server tokens are off", "plexUrlServer", id)
-		}
+		_ = p.checkIdentity(ctx) // if Plex is down now, verifyOnServer asks before the first server token
 	}
 	slog.Info("plex server", "machineIdentifier", p.ServerID(), "serverTokens", p.cfg.PMSFallback && p.cfg.PlexURL != "")
 	if p.cfg.PMSFallback && p.cfg.PlexURL != "" {
@@ -145,6 +143,25 @@ func (p *Plex) identity(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("Plex /identity answered %d", st)
 	}
 	return j.MediaContainer.MachineIdentifier, nil
+}
+
+// checkIdentity asks PLEX_URL which server it is, once it has answered. /identity needs no
+// token, so this only catches PLEX_URL pointing at the wrong server, not someone spoofing it.
+// It answers errPlexDown when PLEX_URL couldn't be asked, errBadToken when it's another server.
+func (p *Plex) checkIdentity(ctx context.Context) error {
+	if p.idOK.Load() {
+		return nil
+	}
+	id, err := p.identity(ctx)
+	if err != nil {
+		return errPlexDown
+	}
+	if id != p.ServerID() {
+		slog.Error("PLEX_URL answers as a different Plex server than PLEX_SERVER_ID; shared users' server tokens are refused", "plexUrlServer", id)
+		return errBadToken
+	}
+	p.idOK.Store(true)
+	return nil
 }
 
 // If Plex answers a made-up token with 200, it's treating this container as a trusted
@@ -286,6 +303,14 @@ func (p *Plex) verify(ctx context.Context, token string) (User, error) {
 func (p *Plex) verifyOnServer(ctx context.Context, token string) (User, error) {
 	if !p.cfg.PMSFallback || p.cfg.PlexURL == "" {
 		return User{}, errBadToken
+	}
+	if !p.idOK.Load() {
+		if !p.calls.Allow() {
+			return User{}, errPlexDown
+		}
+		if err := p.checkIdentity(ctx); err != nil {
+			return User{}, err
+		}
 	}
 	if p.bypass.Load() {
 		// Plex waved this container through last time, or hasn't been asked yet: ask again

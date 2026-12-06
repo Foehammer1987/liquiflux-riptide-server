@@ -700,4 +700,19 @@ func TestPMSFallbackNeedsPinnedServer(t *testing.T) {
 	if _, code := other.signIn(other.pub, "servertoken001"); code != 401 {
 		t.Errorf("server token, PLEX_URL is another server: %d", code)
 	}
+	// Plex down at start, so the pinned id couldn't be checked then: it's checked before the
+	// first server token is trusted.
+	f := newFakePlex(t)
+	f.pmsDown.Store(true)
+	cfg, _ := loadConfig(func(k string) string {
+		return map[string]string{"PLEX_URL": f.pms.URL, "PLEX_SERVER_ID": "someone-elses-server-000", "RIPTIDE_TIMELINES": t.TempDir()}[k]
+	})
+	p := NewPlex(cfg)
+	if err := p.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	f.pmsDown.Store(false)
+	if _, err := p.Verify(context.Background(), "servertoken001"); err == nil {
+		t.Error("server token trusted from an unchecked PLEX_URL that is another server")
+	}
 }

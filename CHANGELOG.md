@@ -8,10 +8,11 @@ Sign-in hardening from the first security review. Liquiflux and the web page sig
   answers at `PLEX_URL` at start, which then decides who counts as the owner. The API now warns
   about that at every start and prints the id to copy into `PLEX_SERVER_ID`.
 - **Shared users' server tokens** (checked with your Plex server at `PLEX_URL`, usually over
-  plain HTTP) are accepted by default only when `PLEX_SERVER_ID` is set, and only while
-  `PLEX_URL` answers as that server. `RIPTIDE_PMS_FALLBACK=1` keeps the old behaviour without
-  the pin. Current Liquiflux signs in with the plex.tv account token and isn't affected; an old
-  Liquiflux or a pasted server token is.
+  plain HTTP) are accepted by default only when `PLEX_SERVER_ID` is set, and not when
+  `PLEX_URL` names a different server (a guard against a wrong `PLEX_URL`; against someone on
+  the network path, use an https `PLEX_URL` or `RIPTIDE_PMS_FALLBACK=0`).
+  `RIPTIDE_PMS_FALLBACK=1` keeps the old behaviour without the pin. Current Liquiflux signs in
+  with the plex.tv account token and isn't affected; an old Liquiflux or a pasted server token is.
 - **Web sign-in PINs are single-use.** The server remembers the PINs it hands out; a copy of
   the PIN cookie can't sign in again after the PIN was used or expired. PIN polls are limited
   per PIN as well as per address.

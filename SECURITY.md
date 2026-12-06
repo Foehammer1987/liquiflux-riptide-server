@@ -74,9 +74,12 @@ Only `riptide-api` is reachable. `riptide-scanner` has no ports.
   and only plex.tv sign-ins work. It fails closed: until Plex has answered (say Plex was
   still starting after a reboot), no server token is trusted and the app is told to retry.
 - That server check believes whatever answers at `PLEX_URL`, over plain HTTP unless it's https.
-  So it's on by default only when `PLEX_SERVER_ID` is set, and then only while `PLEX_URL`
-  answers as that server (checked at start). `RIPTIDE_PMS_FALLBACK=0` turns it off, `=1` on even
-  without the pin. Current Liquiflux signs in with the plex.tv account token and doesn't need it.
+  So it's on by default only when `PLEX_SERVER_ID` is set. Before the first server token is
+  trusted, `PLEX_URL/identity` must name that server; that catches a `PLEX_URL` pointing at the
+  wrong server, not a spoofer (`/identity` needs no token, so anyone can echo the id). The real
+  protection is an https `PLEX_URL` with a valid certificate, or `RIPTIDE_PMS_FALLBACK=0`
+  (`=1` turns it on even without the pin). Current Liquiflux signs in with the plex.tv account
+  token and doesn't need it.
 - Set `RIPTIDE_TRUSTED_PROXIES` to your cloudflared container's address. The default (every
   private address) lets anyone on your LAN who connects to 8090 directly claim any visitor
   address, which only gets around the per-address rate limits.

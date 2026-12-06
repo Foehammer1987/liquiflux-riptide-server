@@ -677,20 +677,21 @@ func TestPinsSingleUse(t *testing.T) {
 	}
 }
 
-// Without PLEX_SERVER_ID, the server id comes from whatever answers at PLEX_URL, so the PMS
-// fallback (which believes that answer about tokens) is off unless asked for.
-func TestPMSFallbackNeedsPinnedServer(t *testing.T) {
-	unpinned := newEnv(t, map[string]string{"PLEX_SERVER_ID": ""})
-	if _, code := unpinned.signIn(unpinned.pub, "servertoken001"); code != 401 {
-		t.Errorf("server token, unpinned: %d", code)
+// PLEX_SERVER_ID is required: learning it from PLEX_URL would let whatever answers there pick
+// the owner. The error names the id PLEX_URL reports, to copy once checked.
+func TestServerIDRequired(t *testing.T) {
+	f := newFakePlex(t)
+	cfg, err := loadConfig(func(k string) string { return map[string]string{"PLEX_URL": f.pms.URL}[k] })
+	if err != nil {
+		t.Fatal(err)
 	}
-	if _, code := unpinned.signIn(unpinned.pub, "friendtoken001"); code != 200 {
-		t.Errorf("plex.tv sign-in, unpinned: %d", code)
+	err = NewPlex(cfg).Start(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "PLEX_SERVER_ID="+serverID) {
+		t.Errorf("unpinned start: %v", err)
 	}
-	optIn := newEnv(t, map[string]string{"PLEX_SERVER_ID": "", "RIPTIDE_PMS_FALLBACK": "1"})
-	if _, code := optIn.signIn(optIn.pub, "servertoken001"); code != 200 {
-		t.Errorf("server token, unpinned with RIPTIDE_PMS_FALLBACK=1: %d", code)
-	}
+}
+
+func TestPMSFallbackChecks(t *testing.T) {
 	off := newEnv(t, map[string]string{"RIPTIDE_PMS_FALLBACK": "0"})
 	if _, code := off.signIn(off.pub, "servertoken001"); code != 401 {
 		t.Errorf("server token, pinned with RIPTIDE_PMS_FALLBACK=0: %d", code)
@@ -714,23 +715,5 @@ func TestPMSFallbackNeedsPinnedServer(t *testing.T) {
 	f.pmsDown.Store(false)
 	if _, err := p.Verify(context.Background(), "servertoken001"); err == nil {
 		t.Error("server token trusted from an unchecked PLEX_URL that is another server")
-	}
-}
-
-// Unpinned, the owner signs in as before but gets no admin routes.
-func TestOwnerFeaturesNeedPinnedServer(t *testing.T) {
-	e := newEnv(t, map[string]string{"PLEX_SERVER_ID": ""})
-	tok, code := e.signIn(e.lan, "ownertoken0001")
-	if code != 200 {
-		t.Fatalf("owner sign-in, unpinned: %d", code)
-	}
-	if w := e.do(e.lan, req{method: "GET", path: "/api/v1/status", token: tok}); w.Code != 403 || !strings.Contains(w.Body.String(), "PLEX_SERVER_ID") {
-		t.Errorf("status, unpinned: %d %s", w.Code, w.Body)
-	}
-	if w := e.do(e.lan, req{method: "POST", path: "/api/v1/admin/import", token: tok, body: "x", headers: map[string]string{"Content-Type": "application/zip"}}); w.Code != 403 {
-		t.Errorf("import, unpinned: %d", w.Code)
-	}
-	if w := e.do(e.lan, req{method: "GET", path: "/api/v1/me", token: tok}); w.Code != 200 {
-		t.Errorf("me, unpinned: %d", w.Code)
 	}
 }

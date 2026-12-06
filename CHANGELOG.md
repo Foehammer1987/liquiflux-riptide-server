@@ -4,17 +4,16 @@
 
 Sign-in hardening from the first security review. Liquiflux and the web page sign in as before.
 
-- **Pin your Plex server.** Without `PLEX_SERVER_ID`, the server id is taken from whatever
-  answers at `PLEX_URL` at start, which then decides who counts as the owner. The API now warns
-  about that at every start and prints the id to copy into `PLEX_SERVER_ID`. Until it's set,
-  owner features (status page, pack upload, scan settings) are refused; sign-in and timelines
-  work as before. A later release will require it.
+- **`PLEX_SERVER_ID` is now required. Set it before updating.** Without it, the server id was
+  taken from whatever answered at `PLEX_URL` at start, and that decided who counts as the owner
+  (status page, pack upload, scan settings) and who may sign in. The API now refuses to start
+  without it; its error names the id `PLEX_URL` reports, to copy once you've checked it's your
+  server. It's also shown at `<Plex address>/identity` and in Plex Web addresses after `/media/`.
 - **Shared users' server tokens** (checked with your Plex server at `PLEX_URL`, usually over
-  plain HTTP) are accepted by default only when `PLEX_SERVER_ID` is set, and not when
-  `PLEX_URL` names a different server (a guard against a wrong `PLEX_URL`; against someone on
-  the network path, use an https `PLEX_URL` or `RIPTIDE_PMS_FALLBACK=0`).
-  `RIPTIDE_PMS_FALLBACK=1` keeps the old behaviour without the pin. Current Liquiflux signs in
-  with the plex.tv account token and isn't affected; an old Liquiflux or a pasted server token is.
+  plain HTTP) are refused when `PLEX_URL` names a different server than `PLEX_SERVER_ID`. That
+  guards against a wrong `PLEX_URL`, not against someone on the network path: for that, use an
+  https `PLEX_URL` or `RIPTIDE_PMS_FALLBACK=0`. Current Liquiflux signs in with the plex.tv
+  account token and doesn't use this check.
 - **Web sign-in PINs are single-use.** The server remembers the PINs it hands out; a copy of
   the PIN cookie can't sign in again after the PIN was used or expired. PIN polls are limited
   per PIN as well as per address.

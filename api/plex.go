@@ -80,34 +80,18 @@ func (p *Plex) setServer(id string) {
 
 func (p *Plex) ServerID() string { s, _ := p.serverID.Load().(string); return s }
 
-// Start learns the server's id (if not configured) and keeps checking that Plex doesn't let
+// Start checks PLEX_URL is the pinned server and keeps checking that Plex doesn't let
 // unauthenticated requests from this container in, which would make the token check useless.
 func (p *Plex) Start(ctx context.Context) error {
 	if p.ServerID() == "" {
-		var err error
-		for i := 0; i < 30; i++ {
-			var id string
-			if id, err = p.identity(ctx); err == nil {
-				if p.cfg.ServerID != "" && id != p.cfg.ServerID {
-					return fmt.Errorf("PLEX_URL is server %s, not PLEX_SERVER_ID", id)
-				}
-				p.setServer(id)
-				break
-			}
-			slog.Warn("waiting for Plex", "err", err.Error())
-			select {
-			case <-ctx.Done():
-				return ctx.Err()
-			case <-time.After(10 * time.Second):
-			}
+		// Required: learning it from PLEX_URL would let whatever answers there pick the owner.
+		hint := ""
+		if id, err := p.identity(ctx); err == nil {
+			hint = fmt.Sprintf(" %s says it is %s; if that is your Plex server, set PLEX_SERVER_ID=%s", p.cfg.PlexURL, id, id)
 		}
-		if p.ServerID() == "" {
-			return fmt.Errorf("couldn't get the Plex server's id from PLEX_URL: %w", err)
-		}
-		p.idOK.Store(true)
-		// Whoever answered at PLEX_URL just now decides which server's owner counts as the owner.
-		slog.Warn("PLEX_SERVER_ID is not set, so this server id was taken from whatever answered at PLEX_URL; set PLEX_SERVER_ID to it to pin it (shared users' server tokens stay off until then, unless RIPTIDE_PMS_FALLBACK=1)", "PLEX_SERVER_ID", p.ServerID(), "serverTokens", p.cfg.PMSFallback)
-	} else if p.cfg.PMSFallback && p.cfg.PlexURL != "" {
+		return fmt.Errorf("set PLEX_SERVER_ID to your Plex server's machineIdentifier (shown at <Plex address>/identity, or in Plex Web addresses after /media/).%s", hint)
+	}
+	if p.cfg.PMSFallback && p.cfg.PlexURL != "" {
 		_ = p.checkIdentity(ctx) // if Plex is down now, verifyOnServer asks before the first server token
 	}
 	slog.Info("plex server", "machineIdentifier", p.ServerID(), "serverTokens", p.cfg.PMSFallback && p.cfg.PlexURL != "")

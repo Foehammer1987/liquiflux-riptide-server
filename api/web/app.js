@@ -41,7 +41,6 @@
     } catch (e) {
       // 404 here: we're on the public port, which has no admin pages.
       show('owner', false);
-      if (e.status === 403) err(e.message); // owner features need PLEX_SERVER_ID
     }
   }
 

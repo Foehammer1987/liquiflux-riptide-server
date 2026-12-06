@@ -63,10 +63,9 @@ Only `riptide-api` is reachable. `riptide-scanner` has no ports.
   a SHA-256 of a token is kept, for 10 minutes, to avoid asking plex.tv again.
 - A token is checked with plex.tv (`/api/v2/user` and `/api/v2/resources`): the account must
   list this Plex server (by `machineIdentifier`). `owned` there decides "owner".
-- Set `PLEX_SERVER_ID`. Without it the id is learned from `PLEX_URL/identity` at start, so
-  whatever answers there (plain HTTP on most LANs) picks which server's owner is the owner here
-  and which accounts may sign in. The log warns about this at every start and prints the id to
-  pin, and owner features (status, pack upload, scan settings) are refused until it's set.
+- `PLEX_SERVER_ID` is required. Learning the id from `PLEX_URL/identity` would let whatever
+  answers there (plain HTTP on most LANs) pick which server's owner is the owner here and which
+  accounts may sign in, so the API refuses to start without it.
 - Liquiflux stores the server token Plex gave it, which for a shared user isn't a plex.tv
   account token. Those are checked with your own Plex server (`/library/sections`). Because
   Plex may wave a whole network through without a token ("allowed without auth"), the server
@@ -75,12 +74,11 @@ Only `riptide-api` is reachable. `riptide-scanner` has no ports.
   and only plex.tv sign-ins work. It fails closed: until Plex has answered (say Plex was
   still starting after a reboot), no server token is trusted and the app is told to retry.
 - That server check believes whatever answers at `PLEX_URL`, over plain HTTP unless it's https.
-  So it's on by default only when `PLEX_SERVER_ID` is set. Before the first server token is
-  trusted, `PLEX_URL/identity` must name that server; that catches a `PLEX_URL` pointing at the
-  wrong server, not a spoofer (`/identity` needs no token, so anyone can echo the id). The real
-  protection is an https `PLEX_URL` with a valid certificate, or `RIPTIDE_PMS_FALLBACK=0`
-  (`=1` turns it on even without the pin). Current Liquiflux signs in with the plex.tv account
-  token and doesn't need it.
+  Before the first server token is trusted, `PLEX_URL/identity` must name that server; that
+  catches a `PLEX_URL` pointing at the wrong server, not a spoofer (`/identity` needs no token,
+  so anyone can echo the id). The real protection is an https `PLEX_URL` with a valid
+  certificate, or `RIPTIDE_PMS_FALLBACK=0`.
+  Current Liquiflux signs in with the plex.tv account token and doesn't need it.
 - Set `RIPTIDE_TRUSTED_PROXIES` to your cloudflared container's address. The default (every
   private address) lets anyone on your LAN who connects to 8090 directly claim any visitor
   address, which only gets around the per-address rate limits.

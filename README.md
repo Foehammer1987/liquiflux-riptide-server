@@ -96,7 +96,9 @@ network `ci-net`), so CI jobs never get the host's Docker.
    Its log then says `GPU: CUDA (<your GPU>)`. If it says `CPU`, see Troubleshooting.
    No NVIDIA GPU: remove `--runtime=nvidia` from Extra Parameters.
 
-4. **liquiflux-riptide-api:** set *Plex URL*. Leave *Allowed users* empty. Apply.
+4. **liquiflux-riptide-api:** set *Plex URL* and *Plex server id* (open
+   `http://<plex-ip>:32400/identity` in a browser and copy `machineIdentifier`). Leave *Allowed
+   users* empty. Apply.
 
 5. Open `http://<unraid-ip>:8089` (also the scanner's WebUI link) and sign in with Plex as
    the owner. The scanner is **waiting for you**: it scans nothing until you either upload a
@@ -145,7 +147,7 @@ and the same for `-api`). The scanner's first log lines name its version.
 git clone https://github.com/Foehammer1987/liquiflux-riptide-server
 cd liquiflux-riptide-server
 cp .env.example .env
-nano .env                      # PLEX_URL, RIPTIDE_APPDATA, MOVIES_PATH and RIPTIDE_MAP at least
+nano .env                      # PLEX_URL, PLEX_SERVER_ID, RIPTIDE_APPDATA, MOVIES_PATH and RIPTIDE_MAP at least
 bash unraid-setup.sh           # makes the folders, asks for the Plex token (hidden)
 docker compose up -d           # pulls the images; add --build to build them here instead
 docker compose logs -f riptide-scanner
@@ -219,8 +221,8 @@ Template fields and `.env` (Compose) use the same names.
 | Setting | Default | What |
 |---|---|---|
 | `PLEX_URL` | (required) | Your Plex server on the LAN, e.g. `http://192.168.1.10:32400` |
-| `PLEX_SERVER_ID` | empty | Recommended: your Plex server's `machineIdentifier`, which pins which server's owner is the owner here. The API log prints it at start (`PLEX_SERVER_ID is not set ...`); copy it in. Empty = taken from whatever answers at `PLEX_URL` |
-| `RIPTIDE_PMS_FALLBACK` | on when `PLEX_SERVER_ID` is set | Accept shared users' server tokens by asking your Plex server at `PLEX_URL` (old Liquiflux, pasted tokens). That check believes what answers there, over plain HTTP unless `PLEX_URL` is https. `1` = on even without `PLEX_SERVER_ID`, `0` = off |
+| `PLEX_SERVER_ID` | (required) | Your Plex server's `machineIdentifier`: it decides whose server this is (its owner is the owner here). Open `<Plex address>/identity` in a browser, or copy it from a Plex Web address (after `/media/`). If it's missing, the API's error names the id `PLEX_URL` reports |
+| `RIPTIDE_PMS_FALLBACK` | `1` | Accept shared users' server tokens by asking your Plex server at `PLEX_URL` (old Liquiflux, pasted tokens). That check believes what answers there, over plain HTTP unless `PLEX_URL` is https. `0` = off |
 | `RIPTIDE_APPDATA` | (Compose, required) | Folder for timelines, cache, status, packs and the token secret |
 | `MOVIES_PATH`, `RIPTIDE_MAP` | `/mnt/user/movies`, `/movies=/media/movies` | Read films from disk. `RIPTIDE_MAP` is `<Plex's path>=<container path>`, one per movies folder, joined with `;` (e.g. `/movies=/media/movies;/movies4k=/media/movies2`). Films outside every mapped folder are read through Plex (slower, shows as a Plex stream) |
 | `RIPTIDE_ALLOWED_USERS` | everyone with access | Leave empty. Or a comma list of Plex usernames or account ids |
@@ -302,12 +304,12 @@ replace regardless.
 - **A shared user can't get in**: Liquiflux 0.9.39 and later sign in with the plex.tv
   account token, which the server checks with plex.tv. An older Liquiflux (or a pasted
   token) only has a server token; that's checked with your Plex server directly, which needs
-  `PLEX_URL` reachable from the API container and `PLEX_SERVER_ID` set (or
-  `RIPTIDE_PMS_FALLBACK=1`). Signing in to Plex again in Liquiflux's Settings fixes it.
-- **The api log warns "PLEX_SERVER_ID is not set"** (and the status page says to set it):
-  copy the id the log prints into `PLEX_SERVER_ID` and restart. Owner features stay off until
-  then. If it ever logs "PLEX_URL answers as a different Plex server",
-  `PLEX_URL` points at the wrong server (or something else answers there).
+  `PLEX_URL` reachable from the API container. Signing in to Plex again in Liquiflux's
+  Settings fixes it.
+- **The api stops with "set PLEX_SERVER_ID"** (after updating to 0.10.4): check the id in the
+  message is your Plex server (`<Plex address>/identity`), put it in `PLEX_SERVER_ID` and
+  start it again. If it ever logs "PLEX_URL answers as a different Plex server", `PLEX_URL`
+  points at the wrong server (or something else answers there).
 
 ## License
 

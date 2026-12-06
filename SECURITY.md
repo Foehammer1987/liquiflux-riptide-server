@@ -64,8 +64,9 @@ Only `riptide-api` is reachable. `riptide-scanner` has no ports.
 - A token is checked with plex.tv (`/api/v2/user` and `/api/v2/resources`): the account must
   list this Plex server (by `machineIdentifier`). `owned` there decides "owner".
 - Set `PLEX_SERVER_ID`. Without it the id is learned from `PLEX_URL/identity` at start, so
-  whatever answers there (plain HTTP on most LANs) picks which server's owner is the owner here;
-  the log warns about this at every start and prints the id to pin.
+  whatever answers there (plain HTTP on most LANs) picks which server's owner is the owner here
+  and which accounts may sign in. The log warns about this at every start and prints the id to
+  pin, and owner features (status, pack upload, scan settings) are refused until it's set.
 - Liquiflux stores the server token Plex gave it, which for a shared user isn't a plex.tv
   account token. Those are checked with your own Plex server (`/library/sections`). Because
   Plex may wave a whole network through without a token ("allowed without auth"), the server

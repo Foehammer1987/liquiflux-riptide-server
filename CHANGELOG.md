@@ -6,7 +6,9 @@ Sign-in hardening from the first security review. Liquiflux and the web page sig
 
 - **Pin your Plex server.** Without `PLEX_SERVER_ID`, the server id is taken from whatever
   answers at `PLEX_URL` at start, which then decides who counts as the owner. The API now warns
-  about that at every start and prints the id to copy into `PLEX_SERVER_ID`.
+  about that at every start and prints the id to copy into `PLEX_SERVER_ID`. Until it's set,
+  owner features (status page, pack upload, scan settings) are refused; sign-in and timelines
+  work as before. A later release will require it.
 - **Shared users' server tokens** (checked with your Plex server at `PLEX_URL`, usually over
   plain HTTP) are accepted by default only when `PLEX_SERVER_ID` is set, and not when
   `PLEX_URL` names a different server (a guard against a wrong `PLEX_URL`; against someone on

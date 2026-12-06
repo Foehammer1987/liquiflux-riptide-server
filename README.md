@@ -304,8 +304,9 @@ replace regardless.
   token) only has a server token; that's checked with your Plex server directly, which needs
   `PLEX_URL` reachable from the API container and `PLEX_SERVER_ID` set (or
   `RIPTIDE_PMS_FALLBACK=1`). Signing in to Plex again in Liquiflux's Settings fixes it.
-- **The api log warns "PLEX_SERVER_ID is not set"**: copy the id it prints into
-  `PLEX_SERVER_ID` and restart. If it ever logs "PLEX_URL answers as a different Plex server",
+- **The api log warns "PLEX_SERVER_ID is not set"** (and the status page says to set it):
+  copy the id the log prints into `PLEX_SERVER_ID` and restart. Owner features stay off until
+  then. If it ever logs "PLEX_URL answers as a different Plex server",
   `PLEX_URL` points at the wrong server (or something else answers there).
 
 ## License

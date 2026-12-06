@@ -470,6 +470,11 @@ func (s *Server) owner(h func(http.ResponseWriter, *http.Request, claims)) http.
 			fail(w, 403, "only the Plex server's owner can do that")
 			return
 		}
+		// Unpinned, "owner" means the owner of whatever answered at PLEX_URL when the API started.
+		if s.cfg.ServerID == "" {
+			fail(w, 403, "set PLEX_SERVER_ID on the Riptide server (its log shows the id) to use owner features")
+			return
+		}
 		h(w, r, c)
 	}
 }

@@ -716,3 +716,21 @@ func TestPMSFallbackNeedsPinnedServer(t *testing.T) {
 		t.Error("server token trusted from an unchecked PLEX_URL that is another server")
 	}
 }
+
+// Unpinned, the owner signs in as before but gets no admin routes.
+func TestOwnerFeaturesNeedPinnedServer(t *testing.T) {
+	e := newEnv(t, map[string]string{"PLEX_SERVER_ID": ""})
+	tok, code := e.signIn(e.lan, "ownertoken0001")
+	if code != 200 {
+		t.Fatalf("owner sign-in, unpinned: %d", code)
+	}
+	if w := e.do(e.lan, req{method: "GET", path: "/api/v1/status", token: tok}); w.Code != 403 || !strings.Contains(w.Body.String(), "PLEX_SERVER_ID") {
+		t.Errorf("status, unpinned: %d %s", w.Code, w.Body)
+	}
+	if w := e.do(e.lan, req{method: "POST", path: "/api/v1/admin/import", token: tok, body: "x", headers: map[string]string{"Content-Type": "application/zip"}}); w.Code != 403 {
+		t.Errorf("import, unpinned: %d", w.Code)
+	}
+	if w := e.do(e.lan, req{method: "GET", path: "/api/v1/me", token: tok}); w.Code != 200 {
+		t.Errorf("me, unpinned: %d", w.Code)
+	}
+}

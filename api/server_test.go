@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -118,6 +119,7 @@ func newEnv(t *testing.T, extra map[string]string) *env {
 	}
 	vars := map[string]string{
 		"PLEX_URL":          f.pms.URL,
+		"PLEX_SERVER_ID":    serverID,
 		"RIPTIDE_TIMELINES": filepath.Join(dir, "timelines"),
 		"RIPTIDE_IMPORT":    filepath.Join(dir, "import"),
 		"RIPTIDE_STATUS":    filepath.Join(dir, "status", "status.json"),
@@ -290,7 +292,7 @@ func TestBypassDisablesServerTokens(t *testing.T) {
 	f.bypass.Store(true)
 	dir := t.TempDir()
 	cfg, _ := loadConfig(func(k string) string {
-		return map[string]string{"PLEX_URL": f.pms.URL, "RIPTIDE_TIMELINES": dir}[k]
+		return map[string]string{"PLEX_URL": f.pms.URL, "PLEX_SERVER_ID": serverID, "RIPTIDE_TIMELINES": dir}[k]
 	})
 	p := NewPlex(cfg)
 	if err := p.Start(context.Background()); err != nil {
@@ -344,7 +346,7 @@ func TestBypassFailsClosedWhenPlexWasDownAtStart(t *testing.T) {
 func TestBypassNoticedAtSignIn(t *testing.T) {
 	f := newFakePlex(t)
 	cfg, _ := loadConfig(func(k string) string {
-		return map[string]string{"PLEX_URL": f.pms.URL, "RIPTIDE_TIMELINES": t.TempDir()}[k]
+		return map[string]string{"PLEX_URL": f.pms.URL, "PLEX_SERVER_ID": serverID, "RIPTIDE_TIMELINES": t.TempDir()}[k]
 	})
 	p := NewPlex(cfg)
 	if err := p.Start(context.Background()); err != nil {
@@ -488,6 +490,9 @@ func TestPinFlowAndCookies(t *testing.T) {
 		t.Fatalf("pin: %d %s", w.Code, w.Body)
 	}
 	pc := w.Result().Cookies()
+	if len(pc) != 1 || pc[0].Name != pinCookie || !pc[0].HttpOnly || pc[0].SameSite != http.SameSiteStrictMode || pc[0].MaxAge != 600 {
+		t.Fatalf("pin cookie: %+v", pc)
+	}
 	w = e.do(e.pub, req{method: "POST", path: "/api/v1/auth/pin/check", body: "{}", headers: same, cookies: pc})
 	if !strings.Contains(w.Body.String(), `"done":false`) {
 		t.Fatalf("check before approval: %s", w.Body)
@@ -509,15 +514,27 @@ func TestPinFlowAndCookies(t *testing.T) {
 	if strings.Contains(w.Body.String(), "friendtoken001") {
 		t.Error("Plex token reached the browser")
 	}
+	// The PIN is used up: a saved copy of its cookie signs nobody in.
+	if w := e.do(e.pub, req{method: "POST", path: "/api/v1/auth/pin/check", body: "{}", headers: same, cookies: pc, remote: "192.168.1.99:5000"}); w.Code != 400 {
+		t.Errorf("replayed pin cookie: %d %s", w.Code, w.Body)
+	}
 	if w := e.do(e.pub, req{method: "GET", path: "/api/v1/me", cookies: []*http.Cookie{sess}}); w.Code != 200 {
 		t.Errorf("me with cookie: %d", w.Code)
 	}
-	// A cookie POST from another site doesn't count.
-	if w := e.do(e.pub, req{method: "POST", path: "/api/v1/auth/logout", body: "{}", cookies: []*http.Cookie{sess}, headers: map[string]string{"Sec-Fetch-Site": "cross-site"}}); w.Code != 200 {
-		t.Errorf("logout: %d", w.Code)
+	// A cookie POST from another site doesn't count, and clears no cookies.
+	if w := e.do(e.pub, req{method: "POST", path: "/api/v1/auth/logout", body: "{}", cookies: []*http.Cookie{sess}, headers: map[string]string{"Sec-Fetch-Site": "cross-site"}}); w.Code != 403 || len(w.Result().Cookies()) != 0 {
+		t.Errorf("cross-site logout: %d %v", w.Code, w.Result().Cookies())
 	}
 	if w := e.do(e.pub, req{method: "GET", path: "/api/v1/me", cookies: []*http.Cookie{sess}}); w.Code != 200 {
 		t.Error("cross-site logout revoked the session")
+	}
+	// An app's sign-out (Bearer, no browser headers) still works.
+	tok, _ := e.signIn(e.pub, "friendtoken001")
+	if w := e.do(e.pub, req{method: "POST", path: "/api/v1/auth/logout", body: "{}", token: tok}); w.Code != 200 {
+		t.Errorf("app logout: %d", w.Code)
+	}
+	if w := e.do(e.pub, req{method: "GET", path: "/api/v1/me", token: tok}); w.Code != 401 {
+		t.Errorf("session after app logout: %d", w.Code)
 	}
 	// A forged PIN cookie is refused.
 	bad := &http.Cookie{Name: pinCookie, Value: "eA.eA"}
@@ -624,5 +641,63 @@ func TestSettings(t *testing.T) {
 	b, err := os.ReadFile(path)
 	if err != nil || string(b) != `{"scanning":true,"workers":2,"hours":"01-07"}` {
 		t.Fatalf("request file: %q %v", b, err)
+	}
+}
+
+// Copies of one PIN cookie polled from many addresses share one PIN's poll budget.
+func TestPinPollLimitedPerPin(t *testing.T) {
+	e := newEnv(t, nil)
+	same := map[string]string{"Sec-Fetch-Site": "same-origin"}
+	pc := e.do(e.pub, req{method: "POST", path: "/api/v1/auth/pin", body: "{}", headers: same}).Result().Cookies()
+	codes := []int{}
+	for i := 0; i < 8; i++ {
+		w := e.do(e.pub, req{method: "POST", path: "/api/v1/auth/pin/check", body: "{}", headers: same, cookies: pc, remote: "10.0.0." + strconv.Itoa(i+1) + ":5000"})
+		codes = append(codes, w.Code)
+	}
+	if codes[4] != 200 || codes[5] != 429 {
+		t.Errorf("polls from 8 addresses: %v", codes)
+	}
+}
+
+func TestPinsSingleUse(t *testing.T) {
+	p := NewPins()
+	now := time.Unix(1000, 0)
+	p.now = func() time.Time { return now }
+	if p.Open(1) || p.Take(1) {
+		t.Error("unknown PIN is open")
+	}
+	p.Add(1, time.Minute)
+	if !p.Open(1) || !p.Take(1) || p.Open(1) || p.Take(1) {
+		t.Error("PIN not single-use")
+	}
+	p.Add(2, time.Minute)
+	now = now.Add(time.Minute)
+	if p.Open(2) || p.Take(2) {
+		t.Error("expired PIN is open")
+	}
+}
+
+// Without PLEX_SERVER_ID, the server id comes from whatever answers at PLEX_URL, so the PMS
+// fallback (which believes that answer about tokens) is off unless asked for.
+func TestPMSFallbackNeedsPinnedServer(t *testing.T) {
+	unpinned := newEnv(t, map[string]string{"PLEX_SERVER_ID": ""})
+	if _, code := unpinned.signIn(unpinned.pub, "servertoken001"); code != 401 {
+		t.Errorf("server token, unpinned: %d", code)
+	}
+	if _, code := unpinned.signIn(unpinned.pub, "friendtoken001"); code != 200 {
+		t.Errorf("plex.tv sign-in, unpinned: %d", code)
+	}
+	optIn := newEnv(t, map[string]string{"PLEX_SERVER_ID": "", "RIPTIDE_PMS_FALLBACK": "1"})
+	if _, code := optIn.signIn(optIn.pub, "servertoken001"); code != 200 {
+		t.Errorf("server token, unpinned with RIPTIDE_PMS_FALLBACK=1: %d", code)
+	}
+	off := newEnv(t, map[string]string{"RIPTIDE_PMS_FALLBACK": "0"})
+	if _, code := off.signIn(off.pub, "servertoken001"); code != 401 {
+		t.Errorf("server token, pinned with RIPTIDE_PMS_FALLBACK=0: %d", code)
+	}
+	// Pinned, but PLEX_URL answers as another server: its word on tokens isn't taken.
+	other := newEnv(t, map[string]string{"PLEX_SERVER_ID": "someone-elses-server-000"})
+	if _, code := other.signIn(other.pub, "servertoken001"); code != 401 {
+		t.Errorf("server token, PLEX_URL is another server: %d", code)
 	}
 }

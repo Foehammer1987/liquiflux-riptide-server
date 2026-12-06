@@ -147,3 +147,50 @@ func (s *Sessions) CheckValue(kind, signed string) (string, bool) {
 	}
 	return parts[1], true
 }
+
+// Pins remembers the sign-in PINs this server handed out, so each one signs in at most once: a
+// copied PIN cookie is worthless once its PIN has been used or has expired.
+type Pins struct {
+	mu  sync.Mutex
+	now func() time.Time
+	m   map[int64]time.Time // PIN id -> expiry
+}
+
+func NewPins() *Pins { return &Pins{now: time.Now, m: map[int64]time.Time{}} }
+
+// Add records a new PIN. It answers false when too many are open (a flood), and then no PIN
+// is handed out.
+func (p *Pins) Add(id int64, ttl time.Duration) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := p.now()
+	if len(p.m) >= 20000 {
+		for k, exp := range p.m {
+			if !now.Before(exp) {
+				delete(p.m, k)
+			}
+		}
+		if len(p.m) >= 20000 {
+			return false
+		}
+	}
+	p.m[id] = now.Add(ttl)
+	return true
+}
+
+// Open says whether the PIN was handed out here and is neither used nor expired.
+func (p *Pins) Open(id int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	exp, ok := p.m[id]
+	return ok && p.now().Before(exp)
+}
+
+// Take uses the PIN up. Only the first caller for an open PIN gets true.
+func (p *Pins) Take(id int64) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	exp, ok := p.m[id]
+	delete(p.m, id)
+	return ok && p.now().Before(exp)
+}

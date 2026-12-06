@@ -219,6 +219,8 @@ Template fields and `.env` (Compose) use the same names.
 | Setting | Default | What |
 |---|---|---|
 | `PLEX_URL` | (required) | Your Plex server on the LAN, e.g. `http://192.168.1.10:32400` |
+| `PLEX_SERVER_ID` | empty | Recommended: your Plex server's `machineIdentifier`, which pins which server's owner is the owner here. The API log prints it at start (`PLEX_SERVER_ID is not set ...`); copy it in. Empty = taken from whatever answers at `PLEX_URL` |
+| `RIPTIDE_PMS_FALLBACK` | on when `PLEX_SERVER_ID` is set | Accept shared users' server tokens by asking your Plex server at `PLEX_URL` (old Liquiflux, pasted tokens). That check believes what answers there, over plain HTTP unless `PLEX_URL` is https. `1` = on even without `PLEX_SERVER_ID`, `0` = off |
 | `RIPTIDE_APPDATA` | (Compose, required) | Folder for timelines, cache, status, packs and the token secret |
 | `MOVIES_PATH`, `RIPTIDE_MAP` | `/mnt/user/movies`, `/movies=/media/movies` | Read films from disk. `RIPTIDE_MAP` is `<Plex's path>=<container path>`, one per movies folder, joined with `;` (e.g. `/movies=/media/movies;/movies4k=/media/movies2`). Films outside every mapped folder are read through Plex (slower, shows as a Plex stream) |
 | `RIPTIDE_ALLOWED_USERS` | everyone with access | Leave empty. Or a comma list of Plex usernames or account ids |
@@ -300,8 +302,11 @@ replace regardless.
 - **A shared user can't get in**: Liquiflux 0.9.39 and later sign in with the plex.tv
   account token, which the server checks with plex.tv. An older Liquiflux (or a pasted
   token) only has a server token; that's checked with your Plex server directly, which needs
-  `PLEX_URL` reachable from the API container. Signing in to Plex again in Liquiflux's
-  Settings fixes it.
+  `PLEX_URL` reachable from the API container and `PLEX_SERVER_ID` set (or
+  `RIPTIDE_PMS_FALLBACK=1`). Signing in to Plex again in Liquiflux's Settings fixes it.
+- **The api log warns "PLEX_SERVER_ID is not set"**: copy the id it prints into
+  `PLEX_SERVER_ID` and restart. If it ever logs "PLEX_URL answers as a different Plex server",
+  `PLEX_URL` points at the wrong server (or something else answers there).
 
 ## License
 

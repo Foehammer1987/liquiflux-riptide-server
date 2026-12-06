@@ -13,7 +13,7 @@ import (
 )
 
 // Version is the Riptide server's version.
-const Version = "0.10.3"
+const Version = "0.10.4"
 
 // Config comes only from the environment, so nothing secret is ever baked into the image.
 type Config struct {
@@ -36,15 +36,20 @@ var defaultPrivate = "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/1
 
 func loadConfig(get func(string) string) (Config, error) {
 	c := Config{
-		LANAddr:     envOr(get, "LAN_ADDR", ":8089"),
-		PublicAddr:  envOr(get, "PUBLIC_ADDR", ":8090"),
-		Timelines:   envOr(get, "TIMELINES", "/data/timelines"),
-		ImportDir:   envOr(get, "IMPORT", "/data/import"),
-		StatusFile:  envOr(get, "STATUS", "/data/status/status.json"),
-		PlexURL:     strings.TrimRight(strings.TrimSpace(get("PLEX_URL")), "/"),
-		ServerID:    strings.TrimSpace(get("PLEX_SERVER_ID")),
-		OwnerOnly:   setting(get, "OWNER_ONLY") == "1" || strings.EqualFold(setting(get, "OWNER_ONLY"), "true"),
-		PMSFallback: !(setting(get, "PMS_FALLBACK") == "0" || strings.EqualFold(setting(get, "PMS_FALLBACK"), "false")),
+		LANAddr:    envOr(get, "LAN_ADDR", ":8089"),
+		PublicAddr: envOr(get, "PUBLIC_ADDR", ":8090"),
+		Timelines:  envOr(get, "TIMELINES", "/data/timelines"),
+		ImportDir:  envOr(get, "IMPORT", "/data/import"),
+		StatusFile: envOr(get, "STATUS", "/data/status/status.json"),
+		PlexURL:    strings.TrimRight(strings.TrimSpace(get("PLEX_URL")), "/"),
+		ServerID:   strings.TrimSpace(get("PLEX_SERVER_ID")),
+		OwnerOnly:  setting(get, "OWNER_ONLY") == "1" || strings.EqualFold(setting(get, "OWNER_ONLY"), "true"),
+	}
+	// The PMS fallback believes whatever answers at PLEX_URL, so by default it's on only when the
+	// server id is pinned (PLEX_SERVER_ID). RIPTIDE_PMS_FALLBACK=1 or 0 overrides that.
+	c.PMSFallback = c.ServerID != ""
+	if fb := setting(get, "PMS_FALLBACK"); fb != "" {
+		c.PMSFallback = !(fb == "0" || strings.EqualFold(fb, "false"))
 	}
 	if strings.EqualFold(c.ImportDir, "off") {
 		c.ImportDir = ""

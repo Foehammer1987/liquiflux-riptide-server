@@ -63,6 +63,9 @@ Only `riptide-api` is reachable. `riptide-scanner` has no ports.
   a SHA-256 of a token is kept, for 10 minutes, to avoid asking plex.tv again.
 - A token is checked with plex.tv (`/api/v2/user` and `/api/v2/resources`): the account must
   list this Plex server (by `machineIdentifier`). `owned` there decides "owner".
+- Set `PLEX_SERVER_ID`. Without it the id is learned from `PLEX_URL/identity` at start, so
+  whatever answers there (plain HTTP on most LANs) picks which server's owner is the owner here;
+  the log warns about this at every start and prints the id to pin.
 - Liquiflux stores the server token Plex gave it, which for a shared user isn't a plex.tv
   account token. Those are checked with your own Plex server (`/library/sections`). Because
   Plex may wave a whole network through without a token ("allowed without auth"), the server
@@ -70,6 +73,10 @@ Only `riptide-api` is reachable. `riptide-scanner` has no ports.
   Plex accepted, before trusting it; if Plex says yes, this check is switched off (logged)
   and only plex.tv sign-ins work. It fails closed: until Plex has answered (say Plex was
   still starting after a reboot), no server token is trusted and the app is told to retry.
+- That server check believes whatever answers at `PLEX_URL`, over plain HTTP unless it's https.
+  So it's on by default only when `PLEX_SERVER_ID` is set, and then only while `PLEX_URL`
+  answers as that server (checked at start). `RIPTIDE_PMS_FALLBACK=0` turns it off, `=1` on even
+  without the pin. Current Liquiflux signs in with the plex.tv account token and doesn't need it.
 - Set `RIPTIDE_TRUSTED_PROXIES` to your cloudflared container's address. The default (every
   private address) lets anyone on your LAN who connects to 8090 directly claim any visitor
   address, which only gets around the per-address rate limits.
@@ -81,11 +88,16 @@ Only `riptide-api` is reachable. `riptide-scanner` has no ports.
 - Sessions: `xr1.<payload>.<HMAC-SHA256>`, key made fresh at every start and never written
   down (a restart signs everyone out; Liquiflux signs in again by itself). 2 h by default, so un-sharing someone on Plex takes effect within 2 h.
   Sign-out revokes by session id.
-- Web page: the PIN id lives in a signed, HttpOnly, SameSite=Strict cookie, so another
-  browser can't poll someone else's PIN. Session cookie: HttpOnly, SameSite=Strict, Secure
-  when the request came over https.
-- Cookie-authenticated POSTs must be same-origin (`Sec-Fetch-Site` or `Origin`). Bearer
-  tokens aren't sent by browsers on their own, so they need no CSRF check.
+- Web page: the PIN id lives in a signed, HttpOnly, SameSite=Strict cookie (Secure over
+  https), so another browser can't poll someone else's PIN. The server also remembers the PINs
+  it handed out: each signs in once, so a copied PIN cookie is worthless after use or after
+  10 minutes, and polls are limited per PIN (1/s) as well as per address. Session cookie:
+  HttpOnly, SameSite=Strict, Secure when the request came over https.
+- Cookie-authenticated POSTs must be same-origin (`Sec-Fetch-Site` or `Origin`). Browsers set
+  these headers themselves, so this stops other sites; a script can send any header, but a
+  script has no victim's cookie to ride on. Bearer tokens aren't sent by browsers on their own,
+  so they need no CSRF check. A cookie sign-out from another site is refused without touching
+  any cookie.
 
 **Abuse limits (api/ratelimit.go, api/server.go)**
 - Per visitor: 20 requests/s (burst 40) on the public port, 50/s on the LAN port; sign-in

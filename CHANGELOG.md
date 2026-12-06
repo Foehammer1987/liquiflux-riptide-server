@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.10.4
+
+Sign-in hardening from the first security review. Liquiflux and the web page sign in as before.
+
+- **Pin your Plex server.** Without `PLEX_SERVER_ID`, the server id is taken from whatever
+  answers at `PLEX_URL` at start, which then decides who counts as the owner. The API now warns
+  about that at every start and prints the id to copy into `PLEX_SERVER_ID`.
+- **Shared users' server tokens** (checked with your Plex server at `PLEX_URL`, usually over
+  plain HTTP) are accepted by default only when `PLEX_SERVER_ID` is set, and only while
+  `PLEX_URL` answers as that server. `RIPTIDE_PMS_FALLBACK=1` keeps the old behaviour without
+  the pin. Current Liquiflux signs in with the plex.tv account token and isn't affected; an old
+  Liquiflux or a pasted server token is.
+- **Web sign-in PINs are single-use.** The server remembers the PINs it hands out; a copy of
+  the PIN cookie can't sign in again after the PIN was used or expired. PIN polls are limited
+  per PIN as well as per address.
+- **Sign-out from another site is refused** (403) and clears no cookies; before, a cross-site
+  form could sign a browser out.
+- Version 0.10.4 (API and scanner).
+
 ## 0.10.3
 
 Security update: no changes to how the API or the scanner behave.

@@ -23,6 +23,7 @@ type Server struct {
 	cfg      Config
 	plex     *Plex
 	sessions *Sessions
+	pins     *Pins
 	timeline *Timelines
 	imports  *Imports
 
@@ -37,6 +38,7 @@ func NewServer(cfg Config, plex *Plex) *Server {
 		cfg:      cfg,
 		plex:     plex,
 		sessions: NewSessions(cfg.SessionTTL),
+		pins:     NewPins(),
 		timeline: &Timelines{dir: cfg.Timelines},
 		imports:  &Imports{dir: cfg.ImportDir},
 		perIP:    map[bool]*Limiter{true: NewLimiter(50, 100, 10000), false: NewLimiter(20, 40, 20000)},
@@ -344,6 +346,10 @@ func (s *Server) newPin(w http.ResponseWriter, r *http.Request) {
 		fail(w, 503, err.Error())
 		return
 	}
+	if !s.pins.Add(pin.ID, 10*time.Minute) {
+		fail(w, 503, "busy; try again shortly")
+		return
+	}
 	s.cookie(w, r, pinCookie, s.sessions.SignValue("pin", strconv.FormatInt(pin.ID, 10), 10*time.Minute), 600)
 	writeJSON(w, 200, map[string]any{"authUrl": s.plex.AuthURL(pin)})
 }
@@ -364,8 +370,13 @@ func (s *Server) checkPin(w http.ResponseWriter, r *http.Request) {
 	}
 	v, ok := s.sessions.CheckValue("pin", c.Value)
 	id, perr := strconv.ParseInt(v, 10, 64)
-	if !ok || perr != nil {
+	if !ok || perr != nil || !s.pins.Open(id) {
 		fail(w, 400, "start the sign-in again")
+		return
+	}
+	// Per PIN too, so copies of one cookie polled from many addresses cost Plex no more calls.
+	if !s.pinPoll.Allow("pin:" + v) {
+		fail(w, 429, "slow down")
 		return
 	}
 	tok, err := s.plex.PinToken(r.Context(), id)
@@ -373,6 +384,7 @@ func (s *Server) checkPin(w http.ResponseWriter, r *http.Request) {
 		if errors.Is(err, errPlexDown) {
 			fail(w, 503, err.Error())
 		} else {
+			s.pins.Take(id)
 			s.clearPin(w, r)
 			fail(w, 410, "that sign-in expired; start again")
 		}
@@ -383,6 +395,10 @@ func (s *Server) checkPin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.clearPin(w, r)
+	if !s.pins.Take(id) { // a copy of this cookie got here first
+		fail(w, 400, "start the sign-in again")
+		return
+	}
 	u, err := s.plex.Verify(r.Context(), tok)
 	tok = ""
 	if err != nil {
@@ -419,6 +435,11 @@ func (s *Server) session(r *http.Request) (claims, bool) {
 }
 
 func (s *Server) signOut(w http.ResponseWriter, r *http.Request) {
+	// Signing a browser out from another site is refused outright: no cookies are touched.
+	if r.Header.Get("Authorization") == "" && !sameOrigin(r) {
+		fail(w, 403, "cross-site request")
+		return
+	}
 	if c, ok := s.session(r); ok {
 		s.sessions.Revoke(c)
 	}

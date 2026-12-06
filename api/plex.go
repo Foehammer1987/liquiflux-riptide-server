@@ -103,8 +103,16 @@ func (p *Plex) Start(ctx context.Context) error {
 		if p.ServerID() == "" {
 			return fmt.Errorf("couldn't get the Plex server's id from PLEX_URL: %w", err)
 		}
+		// Whoever answered at PLEX_URL just now decides which server's owner counts as the owner.
+		slog.Warn("PLEX_SERVER_ID is not set, so this server id was taken from whatever answered at PLEX_URL; set PLEX_SERVER_ID to it to pin it (shared users' server tokens stay off until then, unless RIPTIDE_PMS_FALLBACK=1)", "PLEX_SERVER_ID", p.ServerID(), "serverTokens", p.cfg.PMSFallback)
+	} else if p.cfg.PMSFallback && p.cfg.PlexURL != "" {
+		// Pinned: only believe PLEX_URL about tokens when it says it is that server.
+		if id, err := p.identity(ctx); err == nil && id != p.ServerID() {
+			p.cfg.PMSFallback = false
+			slog.Error("PLEX_URL answers as a different Plex server than PLEX_SERVER_ID; shared users' server tokens are off", "plexUrlServer", id)
+		}
 	}
-	slog.Info("plex server", "machineIdentifier", p.ServerID())
+	slog.Info("plex server", "machineIdentifier", p.ServerID(), "serverTokens", p.cfg.PMSFallback && p.cfg.PlexURL != "")
 	if p.cfg.PMSFallback && p.cfg.PlexURL != "" {
 		p.checkBypass(ctx)
 		go func() {
